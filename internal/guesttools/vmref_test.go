@@ -23,11 +23,11 @@ func TestSameNamedVMsRemainIsolated(t *testing.T) {
 	if got := srv.EffectiveClipboardPolicy(refB).Direction; got == ClipboardHostToGuest {
 		t.Fatal("clipboard policy crossed VMRef boundary")
 	}
-	handlerA, err := srv.getOrCreateDAVHandler(refA, "shared", srv.vms[refA].sharedDir)
+	handlerA, err := srv.getOrCreateDAVHandler(srv.vms[refA], "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handlerB, err := srv.getOrCreateDAVHandler(refB, "shared", srv.vms[refB].sharedDir)
+	handlerB, err := srv.getOrCreateDAVHandler(srv.vms[refB], "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,10 @@ func TestSameNamedVMsRemainIsolated(t *testing.T) {
 	if _, ok := srv.vms[refB]; !ok {
 		t.Fatal("driver B registration removed")
 	}
-	if srv.davHandlers[refA] != nil || srv.davHandlers[refB] == nil {
+	if _, hasA := srv.davCache[refA]; hasA {
+		t.Fatal("WebDAV cleanup left driver A entry")
+	}
+	if _, hasB := srv.davCache[refB]; !hasB {
 		t.Fatal("WebDAV cleanup crossed VMRef boundary")
 	}
 }

@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -132,7 +135,22 @@ func (a *App) initPlugins() {
 				cancel()
 			}
 		},
-		ValidateDriveConfig: validatedDriveConfig,
+		LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+			epoch := a.vmDeleteEpoch(name)
+			// The start hook can receive a directory read before the VM was deleted.
+			if epoch != 0 {
+				vms, err := a.listVMsInternal(context.Background())
+				if err != nil {
+					return guesttools.VMConfig{}, err
+				}
+				if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
+					return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
+				}) {
+					return guesttools.VMConfig{}, os.ErrNotExist
+				}
+			}
+			return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
+		},
 		OnIMEText: func(target host.IMETarget, text string) {
 			go a.injectRemoteText(target.VMName, target.VMDir, text)
 		},
@@ -141,9 +159,6 @@ func (a *App) initPlugins() {
 		},
 		CancelColdReboot: func(vmName string) {
 			a.cancelRebootWatcher(vmName)
-		},
-		VMSharedDir: func(vmName string) string {
-			return a.vmSharedDir(vmName)
 		},
 		GuestToolsImg: func(vmName string) string {
 			return a.guestToolsImagePath(vmName)
@@ -178,6 +193,7 @@ func (a *App) initPlugins() {
 	mgr.Registry().OnChange(func() {
 		a.syncRuntimeKinds(kindReg, mgr.Registry())
 		a.syncInputFilters()
+		a.syncKeymapRules()
 		a.syncClipboardPolicies()
 		a.syncLocales()
 		if a.ctx != nil {
@@ -185,21 +201,48 @@ func (a *App) initPlugins() {
 		}
 	})
 
+	a.keymapMu.Lock()
 	a.mu.Lock()
+	fallback := a.fallbackInputSvc
+	a.fallbackInputSvc = nil
 	a.pluginMgr = mgr
 	a.driverRouter = drvRouter
 	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
 	a.runtimeKinds = kindReg
 	a.mu.Unlock()
+	if fallback != nil {
+		fallback.Close()
+	}
+	a.keymapMu.Unlock()
+
+	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	mgr.Registry().Reconcile(context.Background())
 	mgr.MarkBootComplete()
 	a.syncInputFilters()
+	a.syncKeymapRules()
 	a.syncClipboardPolicies()
 	a.syncLocales()
 }
 
+// activeDownloader returns the highest-priority active downloader plugin provider,
+// or nil when all downloader plugins are disabled.
+func (a *App) activeDownloader() downloader.Provider {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr == nil {
+		return nil
+	}
+	_, prov, ok := mgr.Registry().ActiveDownloader()
+	if !ok {
+		return nil
+	}
+	return prov
+}
+
 func (a *App) shutdownPlugins() {
+	fetch.SetDefaultDownloader(nil)
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.pluginMgr = nil
@@ -319,23 +362,26 @@ func (a *App) syncRuntimeKinds(kr *rt.KindRegistry, reg *plugin.Registry) {
 
 func (a *App) getInputService() *host.InputService {
 	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-	if mgr == nil {
+	if a.inputShuttingDown {
+		a.mu.Unlock()
 		return nil
 	}
+	mgr := a.pluginMgr
+	if mgr == nil {
+		if a.fallbackInputSvc == nil {
+			a.fallbackInputSvc = host.NewInputService(nil)
+		}
+		svc := a.fallbackInputSvc
+		a.mu.Unlock()
+		return svc
+	}
+	a.mu.Unlock()
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceHostInput)
 	if !ok {
 		return nil
 	}
 	svc, _ := raw.(*host.InputService)
 	return svc
-}
-
-func (a *App) syncInputTargets(targets []host.IMETarget) {
-	if svc := a.getInputService(); svc != nil {
-		svc.SetTargets(targets)
-	}
 }
 
 func (a *App) syncInputFilters() {
@@ -1089,7 +1135,26 @@ func (a *App) PanelBridgeCall(pluginID, method string, params map[string]any) (a
 	if !hasPanel {
 		return nil, fmt.Errorf("plugin %q has no active panel", pluginID)
 	}
+	method, spec, known := plugin.ResolveBridgeMethod(method)
+	if !known {
+		return nil, fmt.Errorf("panel bridge method %q is not allowed", method)
+	}
+	if spec.Status != plugin.ContractStable {
+		return nil, fmt.Errorf("panel bridge method %q is experimental and not available in bridgeApi %s", method, plugin.BridgeAPIVersion)
+	}
 	switch method {
+	case "hello":
+		if err := mgr.Broker().AllowRate(pluginID); err != nil {
+			return nil, err
+		}
+		eff := mgr.CurrentLocale()
+		return map[string]any{
+			"bridgeApi": plugin.BridgeAPIVersion,
+			"uiApi":     plugin.UIAPIVersion,
+			"features":  plugin.HostFeatures(),
+			"locale":    string(eff),
+			"dir":       i18n.DirOf(eff),
+		}, nil
 	case "i18n.getBundle":
 		if err := mgr.Broker().AllowRate(pluginID); err != nil {
 			return nil, err
@@ -1120,7 +1185,7 @@ func (a *App) PanelBridgeCall(pluginID, method string, params map[string]any) (a
 			})
 		}
 		return out, nil
-	case "notify":
+	case "ui.notify":
 		title, _ := params["title"].(string)
 		body, _ := params["body"].(string)
 		if err := mgr.Broker().Notify(pluginID, title, body); err != nil {

@@ -265,6 +265,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	initParams := map[string]any{
 		"pluginId":  s.opts.PluginID,
 		"pluginApi": PluginAPIVersion,
+		"uiApi":     UIAPIVersion,
+		"bridgeApi": BridgeAPIVersion,
+		"features":  HostFeatures(),
 		"dataDir":   s.opts.DataDir,
 	}
 	if s.opts.LocaleProvider != nil {

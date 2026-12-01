@@ -58,50 +58,51 @@ type LogicalCPUInfo struct {
 }
 
 type Report struct {
-	OS                string           `json:"os"`
-	Arch              string           `json:"arch"`
-	LogicalCPUs       int              `json:"logical_cpus"`
-	PhysicalCores     int              `json:"physical_cores"`
-	HasHybridCores    bool             `json:"has_hybrid_cores"`
-	PCoreCount        int              `json:"p_core_count"`
-	ECoreCount        int              `json:"e_core_count"`
-	LPECoreCount      int              `json:"lpe_core_count,omitempty"`
-	PCoreMask         uint64           `json:"p_core_mask"`
-	PCoreMaskHex      string           `json:"p_core_mask_hex"`
-	PCoreLogicalCPUs  []int            `json:"p_core_logical_cpus,omitempty"`
-	ECoreLogicalCPUs  []int            `json:"e_core_logical_cpus,omitempty"`
-	NonLPEMask        uint64           `json:"non_lpe_mask,omitempty"`
-	NonLPEMaskHex     string           `json:"non_lpe_mask_hex,omitempty"`
-	NonLPELogicalCPUs []int            `json:"non_lpe_logical_cpus,omitempty"`
-	CPUTopology       []LogicalCPUInfo `json:"cpu_topology,omitempty"`
-	TotalRAMGB        float64         `json:"total_ram_gb"`
-	AvailRAMGB        float64         `json:"avail_ram_gb"`
-	MemoryLoadPct     int             `json:"memory_load_pct"`
-	MemorySpec        *HostMemorySpec `json:"memory_spec,omitempty"`
+	DefenderRealtimeActive bool             `json:"defender_realtime_active,omitempty"`
+	OS                     string           `json:"os"`
+	Arch                   string           `json:"arch"`
+	LogicalCPUs            int              `json:"logical_cpus"`
+	PhysicalCores          int              `json:"physical_cores"`
+	HasHybridCores         bool             `json:"has_hybrid_cores"`
+	PCoreCount             int              `json:"p_core_count"`
+	ECoreCount             int              `json:"e_core_count"`
+	LPECoreCount           int              `json:"lpe_core_count,omitempty"`
+	PCoreMask              uint64           `json:"p_core_mask"`
+	PCoreMaskHex           string           `json:"p_core_mask_hex"`
+	PCoreLogicalCPUs       []int            `json:"p_core_logical_cpus,omitempty"`
+	ECoreLogicalCPUs       []int            `json:"e_core_logical_cpus,omitempty"`
+	NonLPEMask             uint64           `json:"non_lpe_mask,omitempty"`
+	NonLPEMaskHex          string           `json:"non_lpe_mask_hex,omitempty"`
+	NonLPELogicalCPUs      []int            `json:"non_lpe_logical_cpus,omitempty"`
+	CPUTopology            []LogicalCPUInfo `json:"cpu_topology,omitempty"`
+	TotalRAMGB             float64          `json:"total_ram_gb"`
+	AvailRAMGB             float64          `json:"avail_ram_gb"`
+	MemoryLoadPct          int              `json:"memory_load_pct"`
+	MemorySpec             *HostMemorySpec  `json:"memory_spec,omitempty"`
 	// Commit memory: QEMU commits all guest RAM at start (CreateFileMapping), so
 	// a VM needs its memory free in the commit charge, not just in physical RAM.
 	// Measured 2026-11-28: 14.7 GiB commit free with 17.3 GiB physical free, and a
 	// 16G guest failed ("Cannot set up guest memory"). portable-runtime-spec.md §5.1.
-	CommitAvailGB             float64          `json:"commit_avail_gb"`
-	CommitLimitGB             float64          `json:"commit_limit_gb"`
+	CommitAvailGB             float64             `json:"commit_avail_gb"`
+	CommitLimitGB             float64             `json:"commit_limit_gb"`
 	DataRoot                  string              `json:"data_root"`
 	DataRootDriveType         string              `json:"data_root_drive_type,omitempty"`
 	DeepBackingChains         []BackingChainIssue `json:"deep_backing_chains,omitempty"`
 	FreeDiskGB                float64             `json:"free_disk_gb"`
-	WHPX                      WHPXState        `json:"whpx"`
-	WHPXCaps                  WHPXCapabilities `json:"whpx_caps"`
-	NeedsColdRebootWorkaround bool             `json:"needs_cold_reboot_workaround"`
-	GPUs                      []GPUInfo        `json:"gpus"`
-	VulkanProbeError          string           `json:"vulkan_probe_error,omitempty"`
-	RecommendedGPU            *GPUInfo         `json:"recommended_gpu,omitempty"`
-	Displays                  []DisplayInfo    `json:"displays,omitempty"`
-	PrimaryDisplay            *DisplayInfo     `json:"primary_display,omitempty"`
-	RecommendedResolution     string           `json:"recommended_resolution,omitempty"`
-	DisplayPresets            []DisplayPreset  `json:"display_presets,omitempty"`
-	HiDPIAdvice               string           `json:"hidpi_advice,omitempty"`         // how to reach HiDPI when no preset does (display.go)
-	FullscreenHiDPI           bool             `json:"fullscreen_hidpi"`               // a borderless window on the primary screen is HiDPI
-	ProcessorScheduling       string           `json:"processor_scheduling,omitempty"` // "programs" or "background" (scheduling.go)
-	Audio                     AudioInfo        `json:"audio"`
+	WHPX                      WHPXState           `json:"whpx"`
+	WHPXCaps                  WHPXCapabilities    `json:"whpx_caps"`
+	NeedsColdRebootWorkaround bool                `json:"needs_cold_reboot_workaround"`
+	GPUs                      []GPUInfo           `json:"gpus"`
+	VulkanProbeError          string              `json:"vulkan_probe_error,omitempty"`
+	RecommendedGPU            *GPUInfo            `json:"recommended_gpu,omitempty"`
+	Displays                  []DisplayInfo       `json:"displays,omitempty"`
+	PrimaryDisplay            *DisplayInfo        `json:"primary_display,omitempty"`
+	RecommendedResolution     string              `json:"recommended_resolution,omitempty"`
+	DisplayPresets            []DisplayPreset     `json:"display_presets,omitempty"`
+	HiDPIAdvice               string              `json:"hidpi_advice,omitempty"`         // how to reach HiDPI when no preset does (display.go)
+	FullscreenHiDPI           bool                `json:"fullscreen_hidpi"`               // a borderless window on the primary screen is HiDPI
+	ProcessorScheduling       string              `json:"processor_scheduling,omitempty"` // "programs" or "background" (scheduling.go)
+	Audio                     AudioInfo           `json:"audio"`
 }
 
 // ClassifyGPU distinguishes discrete, integrated, and virtual display adapters

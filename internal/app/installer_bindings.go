@@ -21,7 +21,9 @@ func (a *App) installerClient() (*installer.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return installer.NewClient(&cfg, *active), nil
+	c := installer.NewClient(&cfg, *active)
+	c.Downloader = a.activeDownloader
+	return c, nil
 }
 
 // ListOfflineReleases lists the offline installers Apple offers, newest first.

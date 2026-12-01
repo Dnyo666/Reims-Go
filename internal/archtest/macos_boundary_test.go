@@ -175,6 +175,7 @@ func TestMacOSBoundaryRootExists(t *testing.T) {
 // list must shrink to zero before macOS becomes a separate Go module.
 var macosHostImports = map[string]string{
 	"config":         "configuration paths and persisted host settings",
+	"downloader":     "pluggable download provider contract not yet moved to pkg",
 	"driver":         "public driver contracts not yet moved to pkg",
 	"filelock":       "shared host file locking",
 	"host":           "host inspection and process services",

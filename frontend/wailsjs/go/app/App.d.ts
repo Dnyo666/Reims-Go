@@ -11,6 +11,8 @@ import {installer} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
 
+export function AddVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
+
 export function ApplyVMNetwork(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkSettings>;
 
 export function ApplyVMSMBIOS(arg1:string,arg2:opencore.SMBIOSIdentity):Promise<opencore.SMBIOSIdentity>;
@@ -113,6 +115,8 @@ export function GenerateVMSMBIOS(arg1:string):Promise<opencore.SMBIOSIdentity>;
 
 export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 
+export function GetDefenderExclusionCommand():Promise<string>;
+
 export function GetLicenseTexts():Promise<app.LicenseTexts>;
 
 export function GetPluginSettings(arg1:string,arg2:string):Promise<Record<string, any>>;
@@ -135,6 +139,8 @@ export function GetVMDriveShareSettings(arg1:string):Promise<app.DriveShareSetti
 
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
+export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
+
 export function GetVMMacOS(arg1:string):Promise<string>;
 
 export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkPlan>;
@@ -150,6 +156,8 @@ export function GetVMSMBIOS(arg1:string):Promise<opencore.SMBIOSIdentity>;
 export function GetVMSSHUser(arg1:string):Promise<string>;
 
 export function GetVMSSHUserWithDriver(arg1:string,arg2:string):Promise<string>;
+
+export function GetVMSharedFolderSettings(arg1:string):Promise<app.SharedFolderSettings>;
 
 export function GetVMStats(arg1:string):Promise<app.VMStats>;
 
@@ -213,6 +221,12 @@ export function OpenVSCodeSSH(arg1:string,arg2:string):Promise<void>;
 
 export function OpenVSCodeSSHWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function OpenWindowsSecurityExclusions():Promise<void>;
+
+export function OptimizeVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
+
+export function OptimizeVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
+
 export function PanelBridgeCall(arg1:string,arg2:string,arg3:Record<string, any>):Promise<any>;
 
 export function PeekPluginMarket(arg1:string,arg2:string):Promise<plugin.MarketBrowseResult>;
@@ -236,6 +250,8 @@ export function ReadVMLogsWithDriver(arg1:string,arg2:string,arg3:boolean):Promi
 export function RemovePlugin(arg1:string,arg2:boolean):Promise<void>;
 
 export function RemoveRuntime(arg1:string):Promise<void>;
+
+export function RemoveVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
 export function ReopenDataRoot(arg1:boolean):Promise<dataroot.Status>;
 
@@ -287,11 +303,15 @@ export function SetVMAffinityWithDriver(arg1:string,arg2:string,arg3:app.VMAffin
 
 export function SetVMDriveShareSettings(arg1:string,arg2:boolean,arg3:Array<string>):Promise<app.DriveShareSettings>;
 
+export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
+
 export function SetVMNote(arg1:string,arg2:string):Promise<void>;
 
 export function SetVMSSHUser(arg1:string,arg2:string):Promise<void>;
 
 export function SetVMSSHUserWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function SetVMSharedFolderMode(arg1:string,arg2:string,arg3:string):Promise<app.SharedFolderSettings>;
 
 export function ShowMainWindow():Promise<void>;
 

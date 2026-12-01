@@ -71,6 +71,9 @@ export type VMStats = app.VMStats
 export type VMNetworkSettings = Model<app.VMNetworkSettings>
 export type VMNetworkPlan = Model<app.VMNetworkPlan>
 export type DriveShareSettings = Model<app.DriveShareSettings>
+export type SharedFolderInfo = Model<app.SharedFolderInfo>
+export type SharedFolderSettings = Model<app.SharedFolderSettings>
+export type SharedFolderMode = 'disabled' | 'ro' | 'rw'
 export type VMAffinityMode = 'auto' | 'all' | 'pcores' | 'non_lpe' | 'custom'
 export type VMAffinityUpdate = {
   mode: VMAffinityMode
@@ -176,4 +179,23 @@ export interface LogEntry {
   ts: string
   source: string
   line: string
+}
+export type VMKeymapPreset = 'off' | 'win_to_cmd' | 'swap_alt_win' | 'custom'
+export type VMKeymapHostModifier = 'lwin' | 'rwin' | 'lalt' | 'ralt' | 'lctrl' | 'rctrl' | 'capslock'
+export type VMKeymapGuestModifier = 'default' | 'lcmd' | 'rcmd' | 'lopt' | 'ropt' | 'lctrl' | 'rctrl' | 'esc' | 'disabled'
+
+export interface VMKeymapUpdate {
+  preset: VMKeymapPreset
+  bindings: Partial<Record<VMKeymapHostModifier, VMKeymapGuestModifier>>
+}
+
+export interface VMKeymapStatus extends VMKeymapUpdate {
+  needs_guest_tools: boolean
+  guest_connected: boolean
+  guest_agent_version?: number
+  required_agent_version: number
+  input_service_available: boolean
+  guest_keymap_active: boolean
+  hook_active: boolean
+  running: boolean
 }

@@ -376,11 +376,11 @@ UI 槽位采用「声明即占有」：插件只能向宿主槽位目录（§5.1
 | `bridgeApi` | 视图与面板的消息协议（§5.6） |
 
 - **契约先于生态定全**：扩展点、槽位目录、视图位置与 bridge 方法在第三方插件依赖它们之前一次定全。目前生态只有语言包（只依赖 `pluginApi`），`uiApi` 与 `bridgeApi` 在首个第三方主题或界面插件出现前定稿为 `uiApi` 2.0 与 `bridgeApi` 1.0，定稿前可做不兼容清理。
-- **公开即实现**：每个公开的扩展点、槽位、视图位置、图层与 bridge 方法在发布前都要有宿主实现和契约测试。前端构建检查每个槽位、视图位置与图层都被渲染；Go 测试检查每个扩展点都有消费者。尚未落地的项在清单 Schema 中标 `x-experimental`：`plugin doctor` 警告，不受兼容承诺约束，市场不允许稳定版插件依赖它。
+- **公开即实现**：每个公开的扩展点、槽位、视图位置、图层与 bridge 方法在发布前都要有宿主实现和契约测试。前端构建检查每个槽位、视图位置与图层都被渲染；Go 测试检查每个扩展点都有消费者。尚未落地的项标为实验性：清单校验接受它，`plugin doctor` 警告，不受兼容承诺约束，市场不允许稳定版插件依赖它；某项在实现它的同一次变更中转为稳定。哪些项仍是实验性，以契约文件为准：`frontend/src/styles/ui-contract.ts`、`frontend/src/lib/bridgeContract.ts` 与 `internal/plugin/contract.go`（构建产物 `ui-contract.json`、`bridge-contract.json` 中的 `experimental` 部分），Go 测试保证三者一致，新增的 `contributes` 字段必须先在目录中登记状态。
 - **主版本内只增不改**：新增字段一律可选，缺省时保持旧行为；新增枚举值（事件、视图位置、bridge 方法）只投递给声明了相应次版本的插件。改名、删除或改变语义只在主版本发生。
 - **按特性协商，不按版本号猜**：宿主在 Sidecar 握手、bridge 握手与 UI SDK 中下发 `features` 列表（如 `view.sidebar`、`bridge.file.pick`、`layer.overlay`），插件据此降级。
 - **未知字段**：宿主忽略清单中的未知字段并由 `plugin doctor` 警告，插件因此可以使用新字段同时兼容旧宿主；`engines` 下限高于宿主版本时拒绝安装与激活。
-- **命名空间**：`builtin.*` 插件 id、`rg-` 前缀的类名、`data-rg-` 属性与契约令牌归宿主；插件自有 CSS 变量使用 `--x-<插件短名>-` 前缀；命令 id 由宿主自动加上插件 id 前缀。
+- **命名空间**：`builtin.*` 插件 id、`rg-` 前缀的类名、`data-rg-` 属性与契约令牌归宿主；主题自定义的 CSS 变量使用 `--theme-` 前缀（视图与面板在各自 iframe 内，不受此限）；命令 id 由宿主自动加上插件 id 前缀。
 - **弃用**：先在至少一个次版本中给出 `plugin doctor` 警告与替代项，下一个主版本再删除；契约文件（`ui-contract.json`、bridge 类型定义）随版本发布，作者可在本地校验。
 
 ---

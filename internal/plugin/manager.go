@@ -332,13 +332,24 @@ func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, 
 func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAllowed bool) Activator {
 	return func(ctx context.Context, sc *Scope) error {
 		pid := man.ID
+		var (
+			extraHandlers map[string]RPCRequestHandler
+			dlHub         *downloaderProgressHub
+		)
+		if len(man.Contributes.Downloaders) > 0 {
+			dlHub = newDownloaderProgressHub()
+			extraHandlers = map[string]RPCRequestHandler{
+				"host/downloader.progress": dlHub.handleRPC,
+			}
+		}
 		sup := NewSidecarSupervisor(SidecarOptions{
-			PluginID:    pid,
-			ExePath:     exePath,
-			DataDir:     m.layout.DataDir(pid),
-			Broker:      m.broker,
-			Registry:    m.registry,
-			IdleTimeout: 5 * time.Minute,
+			PluginID:      pid,
+			ExePath:       exePath,
+			DataDir:       m.layout.DataDir(pid),
+			Broker:        m.broker,
+			Registry:      m.registry,
+			IdleTimeout:   5 * time.Minute,
+			ExtraHandlers: extraHandlers,
 			LocaleProvider: func() (string, []string, map[string]string) {
 				loc := m.CurrentLocale()
 				chain := i18n.FallbackChain(loc)
@@ -434,6 +445,19 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 				if drv != nil {
 					m.registry.RegisterGuestDriver(sc, gd.ID, drv)
 				}
+			}
+		}
+
+		// Wire Sidecar downloaders.
+		if dlHub != nil {
+			for _, dl := range man.Contributes.Downloaders {
+				d := dl
+				if d.Priority == 0 {
+					d.Priority = 100 // external L3 downloaders override builtin (50) by default
+				}
+				m.registry.RegisterDownloader(sc, d, newSidecarDownloader(d, sup, dlHub, func() map[string]any {
+					return m.GetSettings(pid, "", false)
+				}))
 			}
 		}
 

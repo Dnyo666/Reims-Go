@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/host"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -46,6 +47,9 @@ type Client struct {
 	InstallersDir string
 	// LockPoll is how often a waiting download retries the lock.
 	LockPoll time.Duration
+	// Downloader optionally returns the active downloader plugin provider used to
+	// accelerate multi-GB installer transfers (falls back to reims-util on nil or error).
+	Downloader func() downloader.Provider
 }
 
 // NewClient builds a client for the active runtime and data root.
@@ -69,12 +73,15 @@ func Dir(cfg *config.Config) string {
 // `reims-util --json offline-installer list` reports it (measured 2026-11-28
 // with reims-util 0.1.0 from runtime 3731afd).
 type Release struct {
-	Product string `json:"product"`
-	Title   string `json:"title"`   // "macOS Tahoe"
-	Version string `json:"version"` // "26.7.3"
-	Build   string `json:"build"`   // "25G342"
-	Posted  string `json:"posted"`  // "2026-11-16"
-	Size    int64  `json:"size"`    // bytes of Apple's InstallAssistant.pkg
+	Product      string `json:"product"`
+	Title        string `json:"title"`   // "macOS Tahoe"
+	Version      string `json:"version"` // "26.7.3"
+	Build        string `json:"build"`   // "25G342"
+	Posted       string `json:"posted"`  // "2026-11-16"
+	Size         int64  `json:"size"`    // bytes of Apple's InstallAssistant.pkg
+	URL          string `json:"url,omitempty"`
+	IntegrityURL string `json:"integrity_url,omitempty"`
+	Digest       string `json:"digest,omitempty"`
 }
 
 // Result is what a finished offline download made.
@@ -206,6 +213,15 @@ func (c *Client) DownloadOffline(ctx context.Context, version string, onUpdate f
 	}
 	defer unlock()
 
+	if c.Downloader != nil {
+		if prov := c.Downloader(); prov != nil {
+			res, handled, aerr := c.downloadOfflineAccelerated(ctx, v, prov, onUpdate)
+			if handled {
+				return res, aerr
+			}
+		}
+	}
+
 	raw, err := c.run(ctx, onUpdate, "offline-installer", v, "-o", c.InstallersDir)
 	if err != nil {
 		return nil, err
@@ -239,6 +255,15 @@ func (c *Client) DownloadOnline(ctx context.Context, version string, onUpdate fu
 		return nil, err
 	}
 	defer unlock()
+
+	if c.Downloader != nil {
+		if prov := c.Downloader(); prov != nil {
+			res, handled, aerr := c.downloadOnlineAccelerated(ctx, v, prov, onUpdate)
+			if handled {
+				return res, aerr
+			}
+		}
+	}
 
 	raw, err := c.run(ctx, onUpdate, "online-installer", v, "-o", c.InstallersDir)
 	if err != nil {
@@ -337,7 +362,7 @@ func (c *Client) ListCached() ([]Cached, error) {
 	var out []Cached
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") || !e.Type().IsRegular() {
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".reims-dl.json") || !e.Type().IsRegular() {
 			continue
 		}
 		info, err := e.Info()
@@ -420,6 +445,9 @@ func (c *Client) DeleteCached(ctx context.Context, name string, stdout io.Writer
 	if stdout != nil {
 		io.Copy(stdout, &out)
 	}
+	// Clean up any hidden parallel-downloader resume bitmap left alongside a deleted .part file.
+	_ = os.Remove(filepath.Join(c.InstallersDir, "."+name+".reims-dl.json"))
+	_ = os.Remove(filepath.Join(c.InstallersDir, name+".reims-dl.json"))
 	return nil
 }
 

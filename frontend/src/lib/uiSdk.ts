@@ -1,12 +1,14 @@
 // Lazy-loaded Tier-3 Interactive Theme UI SDK (docs/plugin-architecture.md §5.1).
 // Loaded ONLY when a trusted interactive theme with `ui:script` is enabled (§8.1).
 
-import { UI_API_VERSION, UI_CONTRACT_PARTS, UI_CONTRACT_SLOTS, type UIContractPart, type UIContractSlot } from '../styles/ui-contract'
+import { UI_API_VERSION, UI_CONTRACT_FEATURES, UI_CONTRACT_PARTS, UI_CONTRACT_SLOTS, type UIContractPart, type UIContractSlot } from '../styles/ui-contract'
 import { hideWailsGlobals } from '../wails'
 import type { ThemeSDKHostActions, UIStateSnapshot } from './themeEngine'
 
 export interface ReimsUISDK {
   readonly uiApi: string
+  /** Stable host features (e.g. `slot.sidebar.footer`); feature-detect instead of comparing versions. */
+  readonly features: readonly string[]
   /** Registers a cleanup callback run in LIFO order on theme switch/disable. */
   onDispose: (fn: () => void) => void
   /** Runs a named feature isolated so errors disable only that feature. */
@@ -87,6 +89,7 @@ export async function mountInteractiveThemeScript(
 
   const sdk: ReimsUISDK = {
     uiApi: UI_API_VERSION,
+    features: UI_CONTRACT_FEATURES,
     onDispose: addDisposer,
     feature: (_name, setup) => {
       if (disposed) return

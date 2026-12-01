@@ -1,4 +1,51 @@
 export namespace app {
+
+	export class VMKeymapUpdate {
+		preset: string;
+		bindings: Record<string, string>;
+
+		static createFrom(source: object | string = {}) {
+			return new VMKeymapUpdate(source);
+		}
+
+		constructor(source: Partial<VMKeymapUpdate> | string = {}) {
+			if (typeof source === "string") source = JSON.parse(source) as Partial<VMKeymapUpdate>;
+			this.preset = source.preset ?? "off";
+			this.bindings = source.bindings ?? {};
+		}
+	}
+
+	export class VMKeymapStatus {
+		preset: string;
+		bindings: Record<string, string>;
+		needs_guest_tools: boolean;
+		guest_connected: boolean;
+		guest_agent_version?: number;
+		required_agent_version: number;
+		input_service_available: boolean;
+		guest_keymap_active: boolean;
+		hook_active: boolean;
+		running: boolean;
+
+		static createFrom(source: object | string = {}) {
+			return new VMKeymapStatus(source);
+		}
+
+		constructor(source: Partial<VMKeymapStatus> | string = {}) {
+			if (typeof source === "string") source = JSON.parse(source) as Partial<VMKeymapStatus>;
+			this.preset = source.preset ?? "off";
+			this.bindings = source.bindings ?? {};
+			this.needs_guest_tools = source.needs_guest_tools ?? false;
+			this.guest_connected = source.guest_connected ?? false;
+			this.guest_agent_version = source.guest_agent_version;
+			this.required_agent_version = source.required_agent_version ?? 0;
+			this.input_service_available = source.input_service_available ?? false;
+			this.guest_keymap_active = source.guest_keymap_active ?? false;
+			this.hook_active = source.hook_active ?? false;
+			this.running = source.running ?? false;
+		}
+	}
+
 	
 	export class AppState {
 	    quit_mode?: string;
@@ -274,6 +321,62 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class SharedFolderInfo {
+	    id: string;
+	    name: string;
+	    host_path: string;
+	    writable: boolean;
+	    enabled: boolean;
+	    available: boolean;
+	    issue?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new SharedFolderInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.host_path = source["host_path"];
+	        this.writable = source["writable"];
+	        this.enabled = source["enabled"];
+	        this.available = source["available"];
+	        this.issue = source["issue"];
+	    }
+	}
+	export class SharedFolderSettings {
+	    required_agent_version: number;
+	    folders: SharedFolderInfo[];
+
+	    static createFrom(source: any = {}) {
+	        return new SharedFolderSettings(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.required_agent_version = source["required_agent_version"];
+	        this.folders = this.convertValues(source["folders"], SharedFolderInfo);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class VMStorageItem {
 	    name: string;
 	    bytes: number;
@@ -494,6 +597,8 @@ export namespace app {
 	    disk_virtual_bytes: number;
 	    disk_format?: string;
 	    disk_backing_depth?: number;
+	    disk_extended_l2?: boolean;
+	    disk_snapshot_count?: number;
 	    disk_backing_broken?: boolean;
 	    disk_backing_depth_warn?: boolean;
 	    uptime_seconds: number;
@@ -519,6 +624,8 @@ export namespace app {
 	        this.disk_virtual_bytes = source["disk_virtual_bytes"];
 	        this.disk_format = source["disk_format"];
 	        this.disk_backing_depth = source["disk_backing_depth"];
+	        this.disk_extended_l2 = source["disk_extended_l2"];
+	        this.disk_snapshot_count = source["disk_snapshot_count"];
 	        this.disk_backing_broken = source["disk_backing_broken"];
 	        this.disk_backing_depth_warn = source["disk_backing_depth_warn"];
 	        this.uptime_seconds = source["uptime_seconds"];
@@ -631,6 +738,7 @@ export namespace driver {
 	    }
 	}
 	export class DiskCompactResult {
+	    extended_l2_enabled?: boolean;
 	    path: string;
 	    before_bytes: number;
 	    after_bytes: number;
@@ -642,6 +750,7 @@ export namespace driver {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.extended_l2_enabled = source["extended_l2_enabled"];
 	        this.path = source["path"];
 	        this.before_bytes = source["before_bytes"];
 	        this.after_bytes = source["after_bytes"];
@@ -1004,6 +1113,7 @@ export namespace host {
 	    commit_limit_gb: number;
 	    data_root: string;
 	    data_root_drive_type?: string;
+	    defender_realtime_active?: boolean;
 	    deep_backing_chains?: BackingChainIssue[];
 	    free_disk_gb: number;
 	    whpx: string;
@@ -1051,6 +1161,7 @@ export namespace host {
 	        this.commit_limit_gb = source["commit_limit_gb"];
 	        this.data_root = source["data_root"];
 	        this.data_root_drive_type = source["data_root_drive_type"];
+	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.deep_backing_chains = this.convertValues(source["deep_backing_chains"], BackingChainIssue);
 	        this.free_disk_gb = source["free_disk_gb"];
 	        this.whpx = source["whpx"];
@@ -1125,6 +1236,9 @@ export namespace installer {
 	    build: string;
 	    posted: string;
 	    size: number;
+	    url?: string;
+	    integrity_url?: string;
+	    digest?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Release(source);
@@ -1138,6 +1252,9 @@ export namespace installer {
 	        this.build = source["build"];
 	        this.posted = source["posted"];
 	        this.size = source["size"];
+	        this.url = source["url"];
+	        this.integrity_url = source["integrity_url"];
+	        this.digest = source["digest"];
 	    }
 	}
 
@@ -1188,6 +1305,24 @@ export namespace plugin {
 	        this.name = source["name"];
 	        this.appearance = source["appearance"];
 	        this.seeds = source["seeds"];
+	    }
+	}
+	export class ThemeLayout {
+	    sidebarPosition?: string;
+	    sidebarMode?: string;
+	    density?: string;
+	    titlebar?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ThemeLayout(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sidebarPosition = source["sidebarPosition"];
+	        this.sidebarMode = source["sidebarMode"];
+	        this.density = source["density"];
+	        this.titlebar = source["titlebar"];
 	    }
 	}
 	export class ThemeDecorationState {
@@ -1360,6 +1495,7 @@ export namespace plugin {
 	    stylesheet?: string;
 	    decorations?: ThemeDecoration[];
 	    uiScript?: string;
+	    layout?: ThemeLayout;
 	    pluginId?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1385,6 +1521,7 @@ export namespace plugin {
 	        this.stylesheet = source["stylesheet"];
 	        this.decorations = this.convertValues(source["decorations"], ThemeDecoration);
 	        this.uiScript = source["uiScript"];
+	        this.layout = this.convertValues(source["layout"], ThemeLayout);
 	        this.pluginId = source["pluginId"];
 	    }
 	
@@ -1513,6 +1650,7 @@ export namespace plugin {
 	    "reims-go"?: string;
 	    pluginApi?: string;
 	    uiApi?: string;
+	    bridgeApi?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Engines(source);
@@ -1523,6 +1661,7 @@ export namespace plugin {
 	        this["reims-go"] = source["reims-go"];
 	        this.pluginApi = source["pluginApi"];
 	        this.uiApi = source["uiApi"];
+	        this.bridgeApi = source["bridgeApi"];
 	    }
 	}
 	export class ExecutableFile {

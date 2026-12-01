@@ -25,10 +25,11 @@ type DiskResizeResult struct {
 
 // DiskCompactResult describes host space reclaimed by rewriting a disk.
 type DiskCompactResult struct {
-	Path           string `json:"path"`
-	BeforeBytes    uint64 `json:"before_bytes"`
-	AfterBytes     uint64 `json:"after_bytes"`
-	ReclaimedBytes uint64 `json:"reclaimed_bytes"`
+	ExtendedL2Enabled bool   `json:"extended_l2_enabled,omitempty"`
+	Path              string `json:"path"`
+	BeforeBytes       uint64 `json:"before_bytes"`
+	AfterBytes        uint64 `json:"after_bytes"`
+	ReclaimedBytes    uint64 `json:"reclaimed_bytes"`
 }
 
 // ValidateSnapshotName checks a restore-point tag without assuming a disk engine.
@@ -63,4 +64,10 @@ type CloneDriver interface {
 type DiskDriver interface {
 	ResizeDisk(context.Context, string, string, io.Writer, io.Writer) (DiskResizeResult, error)
 	CompactDisk(context.Context, string, io.Writer, io.Writer) (DiskCompactResult, error)
+}
+
+// DiskOptimizer is an optional extension for drivers that can rewrite a disk
+// with performance-oriented image options (such as qcow2 extended_l2 subclusters).
+type DiskOptimizer interface {
+	OptimizeDisk(context.Context, string, io.Writer, io.Writer) (DiskCompactResult, error)
 }

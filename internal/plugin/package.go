@@ -85,11 +85,27 @@ type DoctorFinding struct {
 // UIContract describes the exported frontend UI contract (`ui-contract.json`)
 // used by `plugin doctor` to validate theme CSS selectors (§5.1).
 type UIContract struct {
-	UIAPI      string   `json:"uiApi"`
-	Tokens     []string `json:"tokens"`
-	Parts      []string `json:"parts"`
-	StateAttrs []string `json:"stateAttrs"`
-	Slots      []string `json:"slots"`
+	UIAPI        string                 `json:"uiApi"`
+	Tokens       []string               `json:"tokens"`
+	Parts        []string               `json:"parts"`
+	StateAttrs   []string               `json:"stateAttrs"`
+	Slots        []string               `json:"slots"`
+	Layers       []string               `json:"layers,omitempty"`
+	Experimental UIContractExperimental `json:"experimental,omitempty"`
+}
+
+// UIContractExperimental lists published but not yet emitted contract entries
+// (frontend/ui-contract.json "experimental").
+type UIContractExperimental struct {
+	Parts         []string `json:"parts,omitempty"`
+	StateAttrs    []string `json:"stateAttrs,omitempty"`
+	ItemStates    []string `json:"itemStates,omitempty"`
+	Slots         []string `json:"slots,omitempty"`
+	Layers        []string `json:"layers,omitempty"`
+	LayoutOptions []string `json:"layoutOptions,omitempty"`
+	Icons         []string `json:"icons,omitempty"`
+	ViewLocations []string `json:"viewLocations,omitempty"`
+	SDKEvents     []string `json:"sdkEvents,omitempty"`
 }
 
 // PluginsLayout returns the standard directories under `<DataRoot>/plugins/` (§6.1).
@@ -219,6 +235,9 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		if err := ValidateThemeContribution(th, ""); err != nil {
 			return err
 		}
+	}
+	if err := validateUIContract(m); err != nil {
+		return err
 	}
 	if strings.TrimSpace(m.L10n) != "" {
 		if err := validatePluginL10nDir(m.L10n, ""); err != nil {
@@ -705,6 +724,10 @@ func CheckCSSAgainstContract(css string, contract UIContract) []string {
 	for _, p := range contract.Parts {
 		partSet[p] = true
 	}
+	experimentalParts := make(map[string]bool, len(contract.Experimental.Parts))
+	for _, p := range contract.Experimental.Parts {
+		experimentalParts[p] = true
+	}
 	tokenSet := make(map[string]bool, len(contract.Tokens))
 	for _, tk := range contract.Tokens {
 		tokenSet[tk] = true
@@ -715,7 +738,11 @@ func CheckCSSAgainstContract(css string, contract UIContract) []string {
 		cls := m[1]
 		if !partSet[cls] && !seen["cls:"+cls] {
 			seen["cls:"+cls] = true
-			issues = append(issues, fmt.Sprintf("selector class .%s is not in ui-contract parts", cls))
+			if experimentalParts[cls] {
+				issues = append(issues, fmt.Sprintf("selector class .%s is an experimental ui-contract part the host does not emit yet", cls))
+			} else {
+				issues = append(issues, fmt.Sprintf("selector class .%s is not in ui-contract parts", cls))
+			}
 		}
 	}
 	for _, m := range reCSSVar.FindAllStringSubmatch(css, -1) {

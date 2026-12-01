@@ -80,6 +80,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 	// the completed image without downloading again.
 	if dlKind, dlVersion := createInstallerTarget(opts); dlKind != "" {
 		ic := installer.NewClient(&cfgCopy, *active)
+		ic.Downloader = a.activeDownloader
 		cached, _ := ic.ListCached()
 		if installerDownloads.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
 			res, derr := a.ensureInstallerForTask(ctx, taskID, "vm-create", opts.Name, dlKind, dlVersion, func(dlCtx context.Context, onUpdate func(installer.Update)) (*installer.Result, error) {

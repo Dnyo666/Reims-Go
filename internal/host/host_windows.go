@@ -126,6 +126,7 @@ func Inspect(dataRoot string) Report {
 		memSpecCopy = &cp
 	}
 	rep := Report{
+		DefenderRealtimeActive: probeDefenderRealtime(),
 		OS:                        "windows",
 		Arch:                      runtime.GOARCH,
 		LogicalCPUs:               runtime.NumCPU(),

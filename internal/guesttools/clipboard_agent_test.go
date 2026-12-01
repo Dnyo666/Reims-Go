@@ -23,7 +23,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 	if start < 0 || end <= start {
 		t.Fatal("missing generated clipboard code")
 	}
-	if !regexp.MustCompile(`agent_version\\":([6-9]|[1-9][0-9]+)\}`).MatchString(agent) {
+	if !regexp.MustCompile(`agent_version\\":([6-9]|[1-9][0-9]+)[,\}]`).MatchString(agent) {
 		t.Fatal("clipboard sync requires agent version 6 or newer")
 	}
 	if !strings.Contains(agent[start:end], `-H "Content-Type: $ct" ${1+"$@"}`) {

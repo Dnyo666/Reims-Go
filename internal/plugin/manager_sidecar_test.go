@@ -164,7 +164,7 @@ func TestTransactionalInstallSigningRedlinesAndThemeDoctor(t *testing.T) {
 		Description: plugin.LocalizedText{EnUS: "Verifies token+style+decoration theme interface"},
 		Publisher:   "Test",
 		License:     "MIT",
-		Engines:     plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^1.0.0"},
+		Engines:     plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^2.0.0"},
 		Contributes: plugin.Contributes{
 			Themes: []plugin.ThemeContribution{{
 				ID:         "test.theme.aurora",

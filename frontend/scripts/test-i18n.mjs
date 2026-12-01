@@ -334,3 +334,77 @@ test('Runtime i18n v2: ICU formatting, ghost-locale isolation (H-3), parseAppErr
   assert.equal(appleBlue['--accent-text'], '#ffffff')
   assert.ok(hslContrast(appleBlue['--accent-soft-text'], 0.015) >= 4.5, `appleBlue dark contrast too low: ${appleBlue['--accent-soft-text']}`)
 })
+
+
+test('VM keymap preserves preset bindings and isolates pending writes by VM', async () => {
+  const source = fs.readFileSync(path.join(srcDir, 'components/SettingsModal.tsx'), 'utf8')
+  const normalized = source.replaceAll('\r\n', '\n')
+  const effects = normalized.slice(
+    normalized.indexOf('  useEffect(() => {\n    setKeymap(null)'),
+    normalized.indexOf('  const updateDriveShares'),
+  )
+  const preset = normalized.match(/onChange=\{(\(preset\) => \{\n\s+if \(preset === keymap\.preset\)[\s\S]*?\n\s+\})\} \/>/)?.[1]
+  assert.ok(effects.includes('const updateKeymap') && preset)
+  const { render } = await loadBundledTS(`
+    export function render({ detail, api, useEffect, window, activeVMNameRef, keymapWrite,
+      keymapRevision, setKeymap, setKeymapErr, setKeymapBusy, parseAppError, keymap }) {
+      const cat = 'input'
+      const running = true
+      ${effects}
+      return ${preset}
+    }
+  `)
+  let finishWrite
+  const writes = []
+  const reads = []
+  const state = {}
+  let failRead = true
+  const context = {
+    api: {
+      SetVMKeymap(name, req) {
+        writes.push([name, req])
+        return new Promise((resolve) => { finishWrite = resolve })
+      },
+      async GetVMKeymap(name) {
+        reads.push(name)
+        if (name === 'b' && failRead) throw Error('temporary')
+        return { preset: 'off', bindings: {} }
+      },
+    },
+    useEffect(effect) {
+      const cleanup = effect()
+      if (cleanup) this.cleanups.push(cleanup)
+    },
+    cleanups: [],
+    window: { setInterval(refresh) { this.refresh = refresh }, clearInterval() {} },
+    activeVMNameRef: { current: 'a' },
+    keymapWrite: { current: new Set() },
+    keymapRevision: { current: new Map() },
+    setKeymap(value) { state.keymap = value },
+    setKeymapErr(value) { state.error = value },
+    setKeymapBusy(value) { state.busy = value },
+    parseAppError: (error) => ({ summary: error.message }),
+  }
+  context.useEffect = context.useEffect.bind(context)
+  const bindings = { lwin: 'lcmd' }
+  const change = render({ ...context, detail: { name: 'a' }, keymap: { preset: 'win_to_cmd', bindings } })
+  change('win_to_cmd')
+  assert.deepEqual(writes, [])
+  change('custom')
+  assert.deepEqual(writes, [['a', { preset: 'custom', bindings }]])
+  context.cleanups.pop()()
+  context.activeVMNameRef.current = 'b'
+  const changeB = render({ ...context, detail: { name: 'b' }, keymap: { preset: 'custom', bindings } })
+  changeB('custom')
+  assert.equal(writes.length, 1)
+  assert.deepEqual(reads, ['a', 'b'])
+  assert.equal(state.busy, false)
+  await new Promise(setImmediate)
+  assert.equal(state.error, 'temporary')
+  failRead = false
+  await context.window.refresh()
+  assert.equal(state.error, '')
+  finishWrite({ preset: 'custom', bindings })
+  await new Promise(setImmediate)
+  assert.deepEqual(state.keymap, { preset: 'off', bindings: {} })
+})

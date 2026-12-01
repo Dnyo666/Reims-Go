@@ -294,8 +294,29 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		stopVMMonitor(ref.Name)
 	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
-	if err := svc.Delete(context.Background(), ref, keepFiles, w, w); err != nil {
-		return err
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		removed, delErr := a.deleteVMWithGuestTools(ref.Name, func() error {
+			return svc.Delete(context.Background(), ref, keepFiles, w, w)
+		}, func() (bool, error) {
+			vms, lerr := a.listVMsInternal(context.Background())
+			if lerr != nil {
+				return false, lerr
+			}
+			for _, item := range vms {
+				if item.Name == ref.Name && driver.CanonicalDriverID(item.DriverID) == ref.DriverID {
+					return true, nil
+				}
+			}
+			return false, nil
+		})
+		if !removed {
+			return delErr
+		}
+		err = delErr
+	} else {
+		if err := svc.Delete(context.Background(), ref, keepFiles, w, w); err != nil {
+			return err
+		}
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.stopPacketBridge(ref.Name)

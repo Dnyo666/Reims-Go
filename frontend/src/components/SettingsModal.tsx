@@ -1,4 +1,5 @@
-import { CircleAlert, Copy, Cpu, Eye, EyeOff, HardDrive, Info, Keyboard, LucideIcon, Monitor, Shuffle, Wrench } from 'lucide-react'
+import * as Alert from '@radix-ui/react-alert-dialog'
+import { CircleAlert, Copy, Cpu, Eye, EyeOff, FolderPlus, HardDrive, Info, Keyboard, LucideIcon, Monitor, Shuffle, Trash2, Wrench } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
@@ -25,13 +26,15 @@ import {
   sshCommand,
 } from '../lib/format'
 import { applyKernelIrqchip, findOptimization, kernelIrqchipHint, parseKernelIrqchip } from '../lib/optimizations'
-import { DiskCompactResult, DiskResizeResult, DriveShareSettings, HostReport, Locale, Optimization, PluginInfo, SetOpts, SMBIOSIdentity, ValidationIssue, VMAffinityStatus, VMDetail, VMStats } from '../types'
+import { useVMStats } from '../lib/vmStats'
+import { DiskCompactResult, DiskResizeResult, DriveShareSettings, HostReport, Locale, Optimization, PluginInfo, SetOpts, SharedFolderInfo, SharedFolderMode, SharedFolderSettings, SMBIOSIdentity, ValidationIssue, VMAffinityStatus, VMDetail, VMStats } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, SetValue, Switch } from '../ui/settings'
 import { api } from '../wails'
 import { formatAffinitySummary } from './AffinityDialog'
 import { VMNetworkSettings } from './VMNetworkSettings'
+import type { VMKeymapPreset, VMKeymapHostModifier, VMKeymapGuestModifier, VMKeymapStatus, VMKeymapUpdate } from '../types'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 
@@ -158,16 +161,31 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const [err, setErr] = useState('')
   const [form, setForm] = useState<SetOpts>(base)
   const [resizeInput, setResizeInput] = useState('+64G')
-  const [diskOpBusy, setDiskOpBusy] = useState<'resize' | 'compact' | ''>('')
+  const [diskOpBusy, setDiskOpBusy] = useState<'resize' | 'compact' | 'optimize' | ''>('')
   const [resizeResult, setResizeResult] = useState<DiskResizeResult | null>(null)
   const [compactResult, setCompactResult] = useState<DiskCompactResult | null>(null)
+  const [optimizeResult, setOptimizeResult] = useState<DiskCompactResult | null>(null)
   const [driveSettings, setDriveSettings] = useState<DriveShareSettings | null>(null)
   const [driveBusy, setDriveBusy] = useState(false)
   const driveBusyRef = useRef(false)
   const activeVMNameRef = useRef(detail.name)
   activeVMNameRef.current = detail.name
   const [driveErr, setDriveErr] = useState('')
+  const [folderSettings, setFolderSettings] = useState<SharedFolderSettings | null>(null)
+  const [folderBusy, setFolderBusy] = useState(false)
+  const folderBusyRef = useRef(false)
+  const folderOpSeqRef = useRef(0)
+  const [folderErr, setFolderErr] = useState('')
+  const [confirmRWFolder, setConfirmRWFolder] = useState<SharedFolderInfo | null>(null)
+  const liveStats = useVMStats(driverID, detail.name, running) ?? stats
+  const gtConnected = liveStats?.guest_tools_connected ?? detail.guest_tools_connected ?? false
+  const gtAgentVersion = liveStats?.guest_tools_agent_version ?? detail.guest_tools_agent_version ?? 0
   const [affinityStatus, setAffinityStatus] = useState<VMAffinityStatus | null>(null)
+  const [keymap, setKeymap] = useState<VMKeymapStatus | null>(null)
+  const [keymapErr, setKeymapErr] = useState('')
+  const [keymapBusy, setKeymapBusy] = useState(false)
+  const keymapWrite = useRef(new Set<string>())
+  const keymapRevision = useRef(new Map<string, number>())
   const [vmPlugins, setVmPlugins] = useState<PluginInfo[]>([])
   const [vmPluginVals, setVmPluginVals] = useState<Record<string, Record<string, unknown>>>({})
   const vmSettingsKey = `${driverID}:${detail.name}`
@@ -183,6 +201,9 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   useEffect(() => {
     let live = true
+    setResizeResult(null)
+    setCompactResult(null)
+    setOptimizeResult(null)
     Promise.all([api.ListPlugins(), api.GetVMPluginSettings(vmSettingsKey)])
       .then(([list, vals]) => {
         if (!live) return
@@ -283,11 +304,20 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   useEffect(() => {
     let active = true
+    folderOpSeqRef.current += 1
+    folderBusyRef.current = false
+    setFolderBusy(false)
     setDriveSettings(null)
     setDriveErr('')
+    setFolderSettings(null)
+    setFolderErr('')
+    setConfirmRWFolder(null)
     api.GetVMDriveShareSettings(detail.name)
       .then((settings) => { if (active) setDriveSettings(settings) })
       .catch((e) => { if (active) setDriveErr(parseAppError(e).summary) })
+    api.GetVMSharedFolderSettings(detail.name)
+      .then((settings) => { if (active) setFolderSettings(settings) })
+      .catch((e) => { if (active) setFolderErr(formatFolderError(e)) })
     return () => { active = false }
   }, [detail.name])
 
@@ -363,6 +393,53 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     }
   }
 
+  useEffect(() => {
+    setKeymap(null)
+    setKeymapBusy(keymapWrite.current.has(detail.name))
+    setKeymapErr('')
+  }, [detail.name])
+
+  useEffect(() => {
+    if (cat !== 'input') return
+    let active = true
+    let pending = false
+    const refresh = async () => {
+      if (pending || keymapWrite.current.has(detail.name)) return
+      const revision = keymapRevision.current.get(detail.name)
+      pending = true
+      try {
+        const next = await api.GetVMKeymap(detail.name)
+        if (active && revision === keymapRevision.current.get(detail.name)) {
+          setKeymap(next)
+          setKeymapErr('')
+        }
+      } catch (e) {
+        if (active && revision === keymapRevision.current.get(detail.name)) setKeymapErr(parseAppError(e).summary)
+      } finally {
+        pending = false
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 3000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [cat, detail.name, running])
+
+  const updateKeymap = (req: VMKeymapUpdate) => {
+    const name = detail.name
+    if (keymapWrite.current.has(name)) return
+    keymapRevision.current.set(name, (keymapRevision.current.get(name) ?? 0) + 1)
+    keymapWrite.current.add(name)
+    setKeymapBusy(true)
+    setKeymapErr('')
+    void api.SetVMKeymap(name, req)
+      .then((next) => { if (activeVMNameRef.current === name) setKeymap(next) })
+      .catch((e) => { if (activeVMNameRef.current === name) setKeymapErr(parseAppError(e).summary) })
+      .finally(() => {
+        keymapWrite.current.delete(name)
+        if (activeVMNameRef.current === name) setKeymapBusy(false)
+      })
+  }
+
   const updateDriveShares = async (enabled: boolean, selected: string[]) => {
     if (driveBusyRef.current || !driveSettings) return
     driveBusyRef.current = true
@@ -381,6 +458,63 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   }
 
   const selectedDrives = () => (driveSettings?.drives ?? []).filter((d) => d.selected).map((d) => d.drive)
+
+  const formatFolderIssue = (issue?: string) => {
+    switch (issue) {
+      case 'missing': return tr('folderShareIssueMissing')
+      case 'volume_mismatch': return tr('folderShareIssueVolumeMismatch')
+      case 'path_changed': return tr('folderShareIssuePathChanged')
+      case 'overlap': return tr('folderShareIssueOverlap')
+      case 'blocked': return tr('folderShareIssueBlocked')
+      case 'not_found': return tr('folderShareIssueNotFound')
+      case 'invalid_mode': return tr('folderShareIssueInvalidMode')
+      case 'corrupt_config': return tr('folderShareIssueCorruptConfig')
+      default: return ''
+    }
+  }
+
+  const formatFolderError = (e: unknown) => {
+    const summary = parseAppError(e).summary
+    const match = summary.match(/shared folder:\s*(missing|volume_mismatch|path_changed|overlap|blocked|not_found|invalid_mode|corrupt_config)\b/i)
+    if (match) return formatFolderIssue(match[1].toLowerCase())
+    return summary
+  }
+
+  const runFolderOp = async (op: (vmName: string) => Promise<SharedFolderSettings | null>) => {
+    if (folderBusyRef.current || !folderSettings) return
+    const opSeq = ++folderOpSeqRef.current
+    folderBusyRef.current = true
+    const vmName = detail.name
+    setFolderBusy(true)
+    setFolderErr('')
+    try {
+      const next = await op(vmName)
+      if (next && activeVMNameRef.current === vmName && folderOpSeqRef.current === opSeq) {
+        setFolderSettings(next)
+      }
+    } catch (e) {
+      if (activeVMNameRef.current === vmName && folderOpSeqRef.current === opSeq) {
+        setFolderErr(formatFolderError(e))
+      }
+    } finally {
+      if (folderOpSeqRef.current === opSeq) {
+        folderBusyRef.current = false
+        setFolderBusy(false)
+      }
+    }
+  }
+
+  const handleAddFolder = () => runFolderOp(async (vmName) => {
+    const picked = await api.PickDirectory(tr('folderSharePickTitle'))
+    if (!picked || activeVMNameRef.current !== vmName) return null
+    return api.AddVMSharedFolder(vmName, picked)
+  })
+
+  const updateFolderMode = (folderID: string, mode: SharedFolderMode) =>
+    runFolderOp((vmName) => api.SetVMSharedFolderMode(vmName, folderID, mode))
+
+  const handleRemoveFolder = (folderID: string) =>
+    runFolderOp((vmName) => api.RemoveVMSharedFolder(vmName, folderID))
 
   // Windows-wide, not staged with Save: one UAC prompt opens Windows' own
   // Performance Options, and the new choice shows after the host refresh.
@@ -791,35 +925,76 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   const handleResizeDisk = async () => {
     if (running || diskOpBusy || !resizeInput.trim()) return
+    const vmName = detail.name
     setErr('')
     setDiskOpBusy('resize')
     try {
-      const res = await api.ResizeVMDiskWithDriver(driverID, detail.name, resizeInput.trim())
-      setResizeResult(res)
+      const res = await api.ResizeVMDiskWithDriver(driverID, vmName, resizeInput.trim())
+      if (activeVMNameRef.current === vmName) {
+        setResizeResult(res)
+      }
       onDiskChanged?.()
     } catch (e) {
-      setErr(parseAppError(e).summary)
-    } finally {
-      setDiskOpBusy('')
-    }
-  }
-
-  const handleCompactDisk = async () => {
-    if (running || diskOpBusy) return
-    setErr('')
-    setDiskOpBusy('compact')
-    try {
-      const res = await api.CompactVMDiskWithDriver(driverID, detail.name)
-      setCompactResult(res)
-      onDiskChanged?.()
-    } catch (e) {
-      setErr(parseAppError(e).summary)
+      if (activeVMNameRef.current === vmName) {
+        setErr(parseAppError(e).summary)
+      }
     } finally {
       setDiskOpBusy('')
     }
   }
 
   const isQcow2 = !stats?.disk_format || stats.disk_format === 'qcow2'
+  const diskRewriteBaseReason = running ? tr('stopBeforeDiskOp')
+    : (stats?.disk_snapshot_count ?? 0) > 0 ? tr('diskRewriteSnapshots')
+    : (stats?.disk_backing_depth ?? 0) > 0 ? tr('diskRewriteOverlay')
+    : !isQcow2 ? tr('diskCompactQcow2Only')
+    : undefined
+  const compactRowReason = diskRewriteBaseReason ?? (diskOpBusy && diskOpBusy !== 'compact' ? tr('diskRewriteBusy') : undefined)
+  const optimizeRowReason = diskRewriteBaseReason ?? (diskOpBusy && diskOpBusy !== 'optimize' ? tr('diskRewriteBusy') : undefined)
+
+  const handleCompactDisk = async (optimize: boolean) => {
+    if (diskRewriteBaseReason || diskOpBusy) return
+    const vmName = detail.name
+    setErr('')
+    setDiskOpBusy(optimize ? 'optimize' : 'compact')
+    try {
+      if (optimize) {
+        const res = await api.OptimizeVMDiskWithDriver(driverID, vmName)
+        if (activeVMNameRef.current === vmName) {
+          setOptimizeResult(res)
+          setCompactResult(null)
+        }
+      } else {
+        const res = await api.CompactVMDiskWithDriver(driverID, vmName)
+        if (activeVMNameRef.current === vmName) {
+          setCompactResult(res)
+        }
+      }
+      onDiskChanged?.()
+    } catch (e) {
+      if (activeVMNameRef.current === vmName) {
+        setErr(parseAppError(e).summary)
+      }
+    } finally {
+      setDiskOpBusy('')
+    }
+  }
+
+  const handleDefender = async (copy: boolean) => {
+    setErr('')
+    try {
+      if (copy) {
+        const command = await api.GetDefenderExclusionCommand()
+        if (command) onCopy?.(command)
+      } else {
+        await api.OpenWindowsSecurityExclusions()
+      }
+    } catch (e) {
+      setErr(parseAppError(e).summary)
+    }
+  }
+
+  const extendedL2 = stats?.disk_extended_l2 || optimizeResult?.extended_l2_enabled
   const diskControllerDesc = detail.has_installer
     ? tr('diskControllerInstallHint')
     : form.disk_controller === 'virtio'
@@ -938,19 +1113,47 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               })
               : tr('diskCompactNoGain')
             : tr('diskCompactDesc')}
-          disabled={running || !isQcow2}
-          reason={running ? tr('stopBeforeDiskOp') : tr('diskCompactQcow2Only')}
+          disabled={!!compactRowReason}
+          reason={compactRowReason}
           control={
             <Button
               variant="secondary"
               busy={diskOpBusy === 'compact'}
-              disabled={running || !isQcow2 || !!diskOpBusy}
-              onClick={handleCompactDisk}
+              disabled={!!compactRowReason || !!diskOpBusy}
+              onClick={() => handleCompactDisk(false)}
             >
               {tr('diskCompactAction')}
             </Button>
           }
         />
+        <SetRow
+          title={tr('diskOptimizeTitle')}
+          desc={optimizeResult ? tr('diskOptimizeDone', {
+            before: formatBytes(optimizeResult.before_bytes, locale),
+            after: formatBytes(optimizeResult.after_bytes, locale),
+            reclaimed: formatBytes(optimizeResult.reclaimed_bytes, locale),
+            status: tr(extendedL2 ? 'diskOptimizeEnabled' : 'diskOptimizeInactive'),
+          }) : tr(extendedL2 ? 'diskOptimizeEnabled' : 'diskOptimizeDesc')}
+          disabled={!extendedL2 && !!optimizeRowReason}
+          reason={extendedL2 ? undefined : optimizeRowReason}
+          control={extendedL2 ? undefined : (
+            <Button variant="secondary" busy={diskOpBusy === 'optimize'} disabled={!!optimizeRowReason || !!diskOpBusy} onClick={() => handleCompactDisk(true)}>
+              {tr('diskOptimizeAction')}
+            </Button>
+          )}
+        />
+        {host.defender_realtime_active && (
+          <SetRow
+            title={tr('defenderExclusionTitle')}
+            desc={tr('defenderExclusionDesc', { path: host.data_root })}
+            control={
+              <div className="hstack">
+                <Button variant="secondary" onClick={() => handleDefender(false)}>{tr('defenderOpenSecurity')}</Button>
+                {onCopy && <Button variant="secondary" onClick={() => handleDefender(true)}>{tr('defenderCopyCommand')}</Button>}
+              </div>
+            }
+          />
+        )}
       </SetGroup>
       <SetGroup title={tr('driveShareTitle')} note={tr('driveShareReadOnly')}>
         <SetRow
@@ -968,7 +1171,9 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         {detail.guest_tools_disabled && <div className="notice">{tr('gtStatusOffTip')}</div>}
         {driveErr && <div className="notice" role="alert">{driveErr}</div>}
         {driveSettings?.enabled && selectedDrives().length > 0 &&
-          (detail.guest_tools_agent_version ?? 0) < driveSettings.required_agent_version && (
+          gtConnected &&
+          gtAgentVersion > 0 &&
+          gtAgentVersion < driveSettings.required_agent_version && (
             <div className="notice">{tr('driveShareNeedsTools', { version: driveSettings.required_agent_version })}</div>
           )}
         {/* Drives are only worth choosing once sharing is on. */}
@@ -998,6 +1203,84 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         {driveSettings && driveSettings.drives.length === 0 && (
           <SetValue title={tr('driveShareTitle')} value={tr('driveShareNoDrives')} />
         )}
+      </SetGroup>
+      <SetGroup title={tr('folderShareTitle')} note={tr('folderShareNote')}>
+        <SetRow
+          title={tr('folderShareAddTitle')}
+          desc={tr('folderShareDesc')}
+          disabled={folderBusy || !!detail.guest_tools_disabled}
+          control={
+            <Button
+              variant="secondary"
+              icon={<FolderPlus size={14} aria-hidden="true" />}
+              busy={folderBusy}
+              disabled={!folderSettings || folderBusy || !!detail.guest_tools_disabled}
+              onClick={() => void handleAddFolder()}
+            >
+              {tr('folderShareAdd')}
+            </Button>
+          }
+        />
+        {folderErr && <div className="notice" role="alert">{folderErr}</div>}
+        {folderSettings &&
+          folderSettings.folders.some((f) => f.enabled && f.available) &&
+          gtConnected &&
+          gtAgentVersion > 0 &&
+          gtAgentVersion < folderSettings.required_agent_version && (
+            <div className="notice">{tr('folderShareNeedsTools', { version: folderSettings.required_agent_version })}</div>
+          )}
+        {folderSettings && folderSettings.folders.length === 0 && (
+          <SetValue title={tr('folderShareListTitle')} value={tr('folderShareEmpty')} />
+        )}
+        {folderSettings?.folders.map((folder) => {
+          const mode: SharedFolderMode = !folder.enabled ? 'disabled' : folder.writable ? 'rw' : 'ro'
+          const activeMode: SharedFolderMode | undefined = folder.available ? mode : (!folder.enabled ? 'disabled' : undefined)
+          const issueText = !folder.available ? formatFolderIssue(folder.issue) : ''
+          return (
+            <SetRow
+              key={folder.id}
+              title={folder.name}
+              desc={
+                <>
+                  <code className="inline-code folder-path" title={folder.host_path}>{folder.host_path}</code>
+                  {issueText && <div className="warn-text">{issueText}</div>}
+                  {!issueText && folder.enabled && folder.writable && (
+                    <div className="warn-text">{tr('folderShareWritableWarn')}</div>
+                  )}
+                </>
+              }
+              disabled={folderBusy || !!detail.guest_tools_disabled}
+              control={
+                <div className="hstack">
+                  <Segmented<SharedFolderMode>
+                    label={folder.name}
+                    value={activeMode}
+                    options={[
+                      { value: 'disabled', label: tr('folderShareModeDisabled') },
+                      { value: 'ro', label: tr('folderShareModeRO'), disabled: !folder.available },
+                      { value: 'rw', label: tr('folderShareModeRW'), disabled: !folder.available },
+                    ]}
+                    onChange={(nextMode) => {
+                      if (nextMode === activeMode) return
+                      if (nextMode === 'rw') {
+                        setConfirmRWFolder(folder)
+                        return
+                      }
+                      void updateFolderMode(folder.id, nextMode)
+                    }}
+                  />
+                  <IconButton
+                    small
+                    label={tr('folderShareRemove')}
+                    icon={<Trash2 size={13} />}
+                    disabled={folderBusy || !!detail.guest_tools_disabled}
+                    onClick={() => void handleRemoveFolder(folder.id)}
+                  />
+                </div>
+              }
+            />
+          )
+        })}
       </SetGroup>
       <VMNetworkSettings name={detail.name} locale={locale} running={running} disabled={busy} stagedDirty={changed.length > 0} onBusy={setBusy} onSaved={onSaved} />
       <SetGroup>
@@ -1045,6 +1328,52 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           desc={tr('captureInputHint')}
           control={<Switch label={tr('captureInput')} checked={!!form.capture} onChange={(capture) => set({ capture })} />}
         />
+      </SetGroup>
+      <SetGroup title={tr('keymapGroupTitle')} note={tr('keymapGroupNote')}>
+        {keymapErr && <div className="notice notice-error" role="alert">{keymapErr}</div>}
+        {keymap && <>
+          <SetRow title={tr('keymapPresetTitle')} disabled={keymapBusy}
+            desc={keymap.preset === 'off' ? undefined
+              : !keymap.input_service_available ? tr('keymapInputServiceRequired')
+              : !keymap.running ? tr('keymapStopped')
+              : keymap.needs_guest_tools && !keymap.guest_connected ? tr('keymapWaiting')
+              : keymap.needs_guest_tools && (keymap.guest_agent_version ?? 0) < keymap.required_agent_version
+                ? tr('keymapUpgrade', { version: keymap.required_agent_version })
+                : keymap.needs_guest_tools && !keymap.guest_keymap_active ? tr('keymapPending')
+                : tr(keymap.hook_active ? 'keymapRunning' : 'keymapInactive')}
+            control={<Segmented<VMKeymapPreset> label={tr('keymapPresetTitle')} value={keymap.preset}
+              options={[{ value: 'off', label: tr('keymapPresetOff') }, { value: 'win_to_cmd', label: tr('keymapPresetWinToCmd') }, { value: 'swap_alt_win', label: tr('keymapPresetSwapAltWin') }, { value: 'custom', label: tr('keymapPresetCustom') }]}
+              onChange={(preset) => {
+                if (preset === keymap.preset) return
+                updateKeymap({ preset, bindings: preset === 'custom' && keymap.preset !== 'off' ? keymap.bindings : {} })
+              }} />}
+          />
+          {keymap.preset === 'custom' && ([
+            ['lwin', 'keymapHostLwin'],
+            ['rwin', 'keymapHostRwin'],
+            ['lalt', 'keymapHostLalt'],
+            ['ralt', 'keymapHostRalt'],
+            ['lctrl', 'keymapHostLctrl'],
+            ['rctrl', 'keymapHostRctrl'],
+            ['capslock', 'keymapHostCapslock'],
+          ] as const satisfies readonly (readonly [VMKeymapHostModifier, I18nKey])[]).map(([modifier, label]) => (
+            <SetRow key={modifier} title={tr(label)} disabled={keymapBusy}
+              control={<PopupSelect<VMKeymapGuestModifier> label={tr(label)} value={keymap.bindings[modifier] ?? 'default'}
+                options={[
+                  { value: 'default', label: tr('keymapGuestDefault') },
+                  { value: 'lcmd', label: tr('keymapGuestLcmd') },
+                  { value: 'rcmd', label: tr('keymapGuestRcmd') },
+                  { value: 'lopt', label: tr('keymapGuestLopt') },
+                  { value: 'ropt', label: tr('keymapGuestRopt') },
+                  { value: 'lctrl', label: tr('keymapGuestLctrl') },
+                  { value: 'rctrl', label: tr('keymapGuestRctrl') },
+                  { value: 'esc', label: tr('keymapGuestEsc') },
+                  { value: 'disabled', label: tr('keymapGuestDisabled') },
+                ]}
+                onChange={(target) => updateKeymap({ preset: 'custom', bindings: { ...keymap.bindings, [modifier]: target } })} />}
+            />
+          ))}
+        </>}
       </SetGroup>
       {renderVMPluginGroup('keyboard')}
       <SetGroup title={tr('catAudio')} note={tr('audioTroubleshootNote')}>
@@ -1142,14 +1471,15 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const pages: Record<Cat, React.ReactNode> = { general, compute, display, storage, input, advanced }
 
   return (
-    <Modal
-      className="settings-dialog"
-      title={tr('settingsTitle', { name: detail.name })}
-      subtitle={`${tr(running ? 'state_running' : 'state_stopped')} · ${tr('appliesNextStart')}`}
-      closeLabel={tr('close')}
-      dismissable={!busy}
-      onClose={onClose}
-    >
+    <>
+      <Modal
+        className="settings-dialog"
+        title={tr('settingsTitle', { name: detail.name })}
+        subtitle={`${tr(running ? 'state_running' : 'state_stopped')} · ${tr('appliesNextStart')}`}
+        closeLabel={tr('close')}
+        dismissable={!busy && !confirmRWFolder}
+        onClose={onClose}
+      >
       <div className="settings-split" onKeyDown={onKeyDown}>
         <nav className="settings-nav" aria-label={tr('settings')}>
           {CATS.map((c) => {
@@ -1316,5 +1646,39 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         </Modal>
       )}
     </Modal>
+    {confirmRWFolder && (
+      <Alert.Root open onOpenChange={(open) => { if (!open) setConfirmRWFolder(null) }}>
+        <Alert.Portal>
+          <Alert.Overlay className="overlay" />
+          <Alert.Content className="dialog sm">
+            <div className="dialog-body">
+              <Alert.Title className="dialog-title">{tr('folderShareConfirmRWTitle')}</Alert.Title>
+              <Alert.Description className="dialog-desc">
+                {tr('folderShareConfirmRWDesc', { name: confirmRWFolder.name, path: confirmRWFolder.host_path })}
+              </Alert.Description>
+            </div>
+            <div className="dialog-foot">
+              <Alert.Cancel asChild>
+                <button type="button" className="btn">{tr('cancel')}</button>
+              </Alert.Cancel>
+              <Alert.Action asChild>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const target = confirmRWFolder
+                    setConfirmRWFolder(null)
+                    void updateFolderMode(target.id, 'rw')
+                  }}
+                >
+                  {tr('folderShareConfirmRWAction')}
+                </button>
+              </Alert.Action>
+            </div>
+          </Alert.Content>
+        </Alert.Portal>
+      </Alert.Root>
+    )}
+    </>
   )
 }

@@ -29,6 +29,18 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+func (a *App) OpenWindowsSecurityExclusions() error {
+	a.emitLog("host", "Opening Windows Security settings...")
+	return host.OpenWindowsSecurityExclusions()
+}
+
+func (a *App) GetDefenderExclusionCommand() string {
+	a.mu.Lock()
+	dataRoot := a.cfg.DataRoot
+	a.mu.Unlock()
+	return host.DefenderExclusionCommand(dataRoot)
+}
+
 type PendingChange struct {
 	Field string `json:"field"`
 	From  string `json:"from"`
@@ -90,9 +102,12 @@ type App struct {
 	pendingChanges map[string][]PendingChange
 	rebootWatchers map[string]rebootWatcherEntry
 	nextWatcherID  uint64
-	stopPoll       context.CancelFunc
-	guestTools     *guesttools.Server
-	imeBridge      *host.IMEBridge
+	stopPoll              context.CancelFunc
+	guestTools            *guesttools.Server
+	guestToolsConfigLocks sync.Map
+	vmDeleteEpochs        map[string]uint64
+	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
+	imeBridge             *host.IMEBridge
 	trayMgr        *tray.Manager
 	allowQuit      bool
 	quitMode       string
@@ -116,6 +131,11 @@ type App struct {
 	uiHealth       uiHealthState
 	themeMode      string
 	vmClosePrompts sync.Map
+
+	keymapMu          sync.Mutex
+	keymapPIDs        map[string]int
+	fallbackInputSvc  *host.InputService
+	inputShuttingDown bool
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -234,6 +254,13 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	stopAllVMMonitors()
+	a.mu.Lock()
+	a.inputShuttingDown = true
+	fallback := a.fallbackInputSvc
+	a.mu.Unlock()
+	if fallback != nil {
+		fallback.Close()
+	}
 	a.shutdownPlugins()
 	a.mu.Lock()
 	for name, entry := range a.rebootWatchers {
@@ -430,7 +457,7 @@ func (a *App) pollVMs(ctx context.Context) {
 		if ib != nil {
 			ib.SetTargets(imeTargets)
 		}
-		a.syncInputTargets(imeTargets)
+		a.syncKeymapRules()
 		if tm != nil {
 			effLoc := i18n.EffectiveLocale(loc)
 			if runningCount >= 1 {
@@ -1086,4 +1113,30 @@ func (a *App) RemoveRuntime(commit string) error {
 		wailsRuntime.EventsEmit(ctx, "reims:state-changed", true)
 	}
 	return nil
+}
+
+func (a *App) deleteVMWithGuestTools(name string, deleteVM func() error, isRegistered func() (bool, error)) (removed bool, err error) {
+	unlock := a.lockGuestToolsVM(name)
+	defer unlock()
+	deleteErr := deleteVM()
+	if deleteErr != nil {
+		registered, err := isRegistered()
+		if err != nil {
+			return false, errors.Join(deleteErr, err)
+		}
+		if registered {
+			return false, deleteErr
+		}
+	}
+	a.mu.Lock()
+	if a.vmDeleteEpochs == nil {
+		a.vmDeleteEpochs = make(map[string]uint64)
+	}
+	a.vmDeleteEpochs[strings.ToLower(name)]++
+	srv := a.guestTools
+	a.mu.Unlock()
+	if srv != nil {
+		srv.UnregisterVM(name)
+	}
+	return true, deleteErr
 }

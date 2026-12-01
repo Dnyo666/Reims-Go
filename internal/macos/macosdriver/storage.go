@@ -141,6 +141,14 @@ func (d *ReimsMacOSDriver) ResizeDisk(ctx context.Context, name, newSize string,
 }
 
 func (d *ReimsMacOSDriver) CompactDisk(ctx context.Context, name string, stdout, stderr io.Writer) (driver.DiskCompactResult, error) {
+	return d.compactDiskWithOptions(ctx, name, reims.CompactDiskOptions{}, stdout, stderr)
+}
+
+func (d *ReimsMacOSDriver) OptimizeDisk(ctx context.Context, name string, stdout, stderr io.Writer) (driver.DiskCompactResult, error) {
+	return d.compactDiskWithOptions(ctx, name, reims.CompactDiskOptions{EnableExtendedL2: true}, stdout, stderr)
+}
+
+func (d *ReimsMacOSDriver) compactDiskWithOptions(ctx context.Context, name string, opts reims.CompactDiskOptions, stdout, stderr io.Writer) (driver.DiskCompactResult, error) {
 	c, active, err := d.startClient()
 	if err != nil {
 		return driver.DiskCompactResult{}, err
@@ -151,7 +159,7 @@ func (d *ReimsMacOSDriver) CompactDisk(ctx context.Context, name string, stdout,
 	}
 	defer release()
 	if vmRunning(ctx, c, name, det) {
-		return driver.DiskCompactResult{}, fmt.Errorf("stop %s before reclaiming disk space", name)
+		return driver.DiskCompactResult{}, fmt.Errorf("stop %s before rewriting its disk", name)
 	}
 	if reims.HasSuspendState(det.Directory) {
 		return driver.DiskCompactResult{}, i18n.NewCodedError(c.Locale, "E_COMPACT_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": name}, nil)
@@ -161,9 +169,15 @@ func (d *ReimsMacOSDriver) CompactDisk(ctx context.Context, name string, stdout,
 		return driver.DiskCompactResult{}, fmt.Errorf("VM %s has no disk path", name)
 	}
 	cfg := d.getConfig()
-	res, err := reims.CompactDisk(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), diskPath, stdout, stderr)
+	res, err := reims.CompactDiskWithOptions(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), diskPath, opts, stdout, stderr)
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}
-	return driver.DiskCompactResult{Path: res.Path, BeforeBytes: res.BeforeBytes, AfterBytes: res.AfterBytes, ReclaimedBytes: res.ReclaimedBytes}, nil
+	return driver.DiskCompactResult{
+		ExtendedL2Enabled: res.ExtendedL2Enabled,
+		Path:              res.Path,
+		BeforeBytes:       res.BeforeBytes,
+		AfterBytes:        res.AfterBytes,
+		ReclaimedBytes:    res.ReclaimedBytes,
+	}, nil
 }

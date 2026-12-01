@@ -43,6 +43,18 @@ func (a *App) CompactVMDisk(name string) (driver.DiskCompactResult, error) {
 	return a.CompactVMDiskWithDriver("", name)
 }
 func (a *App) CompactVMDiskWithDriver(driverID, name string) (driver.DiskCompactResult, error) {
+	return a.runCompactVMDisk(driverID, name, false)
+}
+
+// OptimizeVMDisk rewrites a stopped VM's qcow2 disk with extended L2 subclusters.
+func (a *App) OptimizeVMDisk(name string) (driver.DiskCompactResult, error) {
+	return a.OptimizeVMDiskWithDriver("", name)
+}
+func (a *App) OptimizeVMDiskWithDriver(driverID, name string) (driver.DiskCompactResult, error) {
+	return a.runCompactVMDisk(driverID, name, true)
+}
+
+func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.DiskCompactResult, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -52,16 +64,30 @@ func (a *App) CompactVMDiskWithDriver(driverID, name string) (driver.DiskCompact
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
-	_, w, finishTask := a.ctlTaskWriterWithCancel("vm-disk-compact", ref.Key(), cancel)
-	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Compacting disk for %s to reclaim unused space...", name))
-	res, err := svc.CompactDisk(taskCtx, ref, w, w)
+	taskKind := "vm-disk-compact"
+	message := fmt.Sprintf("Compacting disk for %s to reclaim unused space...", name)
+	if optimize {
+		taskKind = "vm-disk-optimize"
+		message = fmt.Sprintf("Optimizing qcow2 disk for %s with extended L2 subclusters...", name)
+	}
+	_, w, finishTask := a.ctlTaskWriterWithCancel(taskKind, ref.Key(), cancel)
+	a.emitVMLogForDriver(driverID, name, message)
+	var (
+		res driver.DiskCompactResult
+		err error
+	)
+	if optimize {
+		res, err = svc.OptimizeDisk(taskCtx, ref, w, w)
+	} else {
+		res, err = svc.CompactDisk(taskCtx, ref, w, w)
+	}
 	if err != nil {
 		finishTask(err)
-		a.emitVMLogForDriver(driverID, name, "Disk compact error: "+err.Error())
+		a.emitVMLogForDriver(driverID, name, "Disk rewrite error: "+err.Error())
 		return driver.DiskCompactResult{}, err
 	}
 	finishTask(nil)
-	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Compacted disk for %s: %.2f GB -> %.2f GB (reclaimed %.2f GB)", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
+	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Rewrote disk for %s: %.2f GB -> %.2f GB (reclaimed %.2f GB, extended L2: %t)", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30), res.ExtendedL2Enabled))
 	a.wakePoll()
 	a.emitLifecycleStateChanged()
 	return res, nil

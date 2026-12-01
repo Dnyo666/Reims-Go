@@ -293,9 +293,9 @@ func (a *App) startVMLegacy(name string) error {
 			}
 		}
 	} else {
-		a.syncGuestTools(c, name, &curDetail)
+		a.syncGuestTools(c, name, &curDetail, a.vmDeleteEpoch(name))
 		if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
-			if env := a.inputBridgeEnv(name, curDetail.Directory); len(env) > 0 {
+			if env := a.inputBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name)); len(env) > 0 {
 				c.Env = append(c.Env, env...)
 			}
 		}

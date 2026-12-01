@@ -227,6 +227,7 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			"清单校验未通过："+err.Error(),
 			"Manifest validation failed: "+err.Error())
 	}
+	rep.PendingFindings = append(rep.PendingFindings, ContractFindings(m, raw)...)
 
 	// Build normalized sets of declared entries & runtime directories.
 	declaredSidecar := normalizeRel(m.Entry.Sidecar)

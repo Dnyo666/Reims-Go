@@ -114,7 +114,7 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
 		if active, rerr := rt.ResolveActive(&cfgCopy); rerr == nil && active != nil && active.Manifest.HasCapability("win32-unicode-input") {
-			extraEnv = append(extraEnv, a.inputBridgeEnv(ref.Name, vm.Directory)...)
+			extraEnv = append(extraEnv, a.inputBridgeEnv(ref.Name, vm.Directory, a.vmDeleteEpoch(ref.Name))...)
 		}
 	}
 

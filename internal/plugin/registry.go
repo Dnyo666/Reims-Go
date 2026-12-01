@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
@@ -78,6 +79,12 @@ type RegisteredDiagnostics struct {
 	Collector    DiagnosticsCollector
 }
 
+// RegisteredDownloader binds a downloader contribution to its provider.
+type RegisteredDownloader struct {
+	Contribution DownloaderContribution
+	Provider     downloader.Provider
+}
+
 // Registry is the single unified extension-point and lifecycle kernel for both
 // compiled-in builtins and external/bundled plugins (§3.1, §4.1, §4.2).
 type Registry struct {
@@ -102,6 +109,7 @@ type Registry struct {
 	runtimeSources []RuntimeSourceContribution
 	runtimeKinds   map[string]RuntimeKindContribution
 	guestDrivers   map[string]any // holds driver.Driver without circular imports
+	downloaders    map[string]RegisteredDownloader
 	hooks          *HookBus
 	commands       map[string]RegisteredCommand
 	menus          []MenuContribution
@@ -123,6 +131,7 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		locales:      make(map[string][]LocaleContribution),
 		runtimeKinds: make(map[string]RuntimeKindContribution),
 		guestDrivers: make(map[string]any),
+		downloaders:  make(map[string]RegisteredDownloader),
 		commands:     make(map[string]RegisteredCommand),
 	}
 	r.hooks = NewHookBus(r)
@@ -1036,6 +1045,63 @@ func (r *Registry) GuestDrivers() map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// RegisterDownloader registers a pluggable file/region downloader scoped to sc.
+func (r *Registry) RegisterDownloader(sc *Scope, contrib DownloaderContribution, provider downloader.Provider) {
+	if contrib.ID == "" || provider == nil {
+		return
+	}
+	contrib.PluginID = sc.PluginID()
+	key := sc.PluginID() + ":" + contrib.ID
+	r.mu.Lock()
+	r.downloaders[key] = RegisteredDownloader{Contribution: contrib, Provider: provider}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		delete(r.downloaders, key)
+		r.mu.Unlock()
+	})
+}
+
+// Downloaders returns all currently active downloader contributions ordered by
+// descending priority.
+func (r *Registry) Downloaders() []DownloaderContribution {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]DownloaderContribution, 0, len(r.downloaders))
+	for _, d := range r.downloaders {
+		out = append(out, d.Contribution)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ActiveDownloader returns the highest-priority active downloader provider.
+func (r *Registry) ActiveDownloader() (DownloaderContribution, downloader.Provider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var (
+		best  RegisteredDownloader
+		found bool
+	)
+	for _, d := range r.downloaders {
+		if !found ||
+			d.Contribution.Priority > best.Contribution.Priority ||
+			(d.Contribution.Priority == best.Contribution.Priority && d.Contribution.ID < best.Contribution.ID) {
+			best = d
+			found = true
+		}
+	}
+	if !found {
+		return DownloaderContribution{}, nil, false
+	}
+	return best.Contribution, best.Provider, true
 }
 
 // DeclaredDriverIDs returns all guest driver IDs declared in pluginID's manifest

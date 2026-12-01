@@ -67,3 +67,15 @@ func (s *Service) CompactDisk(ctx context.Context, ref driver.VMRef, stdout, std
 	}
 	return disks.CompactDisk(ctx, vm.Name, stdout, stderr)
 }
+
+func (s *Service) OptimizeDisk(ctx context.Context, ref driver.VMRef, stdout, stderr io.Writer) (driver.DiskCompactResult, error) {
+	d, vm, err := s.Resolve(ctx, ref.DriverID, ref.Name)
+	if err != nil {
+		return driver.DiskCompactResult{}, err
+	}
+	opt, ok := d.(driver.DiskOptimizer)
+	if !ok {
+		return driver.DiskCompactResult{}, fmt.Errorf("driver %q does not support disk optimization", d.ID())
+	}
+	return opt.OptimizeDisk(ctx, vm.Name, stdout, stderr)
+}

@@ -123,7 +123,8 @@ func (a *App) restoreVMNetworkChannels(c *reims.Client, d reims.VMDetail) (err e
 		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
 			return err
 		}
-		srv.RegisterVM(validatedDriveConfig(cfg))
+		validated, _ := a.validatedShareConfig(cfg)
+		srv.RegisterVM(validated)
 	}
 	return nil
 }

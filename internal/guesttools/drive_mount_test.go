@@ -44,6 +44,9 @@ print $mounts "$url on $target (webdav, read-only)\n";
 		t.Fatal(err)
 	}
 	script := string(GuestAgentScript())
+	if DriveShareAgentVersion != 8 || !strings.Contains(script, `"agent_version\":10,`) {
+		t.Fatal("Windows drive sharing requires version 8 and the generated agent reports version 10")
+	}
 	harness := `set -eu
 PATH="$PWD:/usr/bin:/bin:$PATH"
 command -v perl >/dev/null 2>&1 || exit 77
@@ -66,7 +69,7 @@ umount() {
     mv "$MOUNT_STATE.next" "$MOUNT_STATE"
 }
 ` + scriptSection(t, script, "urlencode() {", "\nhash_file() {") +
-		scriptSection(t, script, "\ndrive_mount_failures=", "\napply_host_config() {") + `
+		scriptSection(t, script, "\ndrive_mount_failures=", "\nmount_shared_folder() {") + `
 sync_drive_mounts '{"shared_drives":["F","O","P"]}'
 sync_drive_mounts '{"shared_drives":["F","O","P"]}'
 test "$(wc -l <"$MOUNT_STATE")" -eq 2
@@ -124,8 +127,8 @@ test "$(wc -l <"$MOUNT_STATE")" -eq 1
 }
 
 func TestShellSingleQuoteAndAgentVersion(t *testing.T) {
-	if !strings.Contains(string(GuestAgentScript()), `\"agent_version\":8}`) {
-		t.Fatal("GuestAgentScript must report agent_version 8")
+	if !strings.Contains(string(GuestAgentScript()), `\"agent_version\":10,`) {
+		t.Fatal("GuestAgentScript must report agent_version 10")
 	}
 	if DriveShareAgentVersion != 8 {
 		t.Fatalf("DriveShareAgentVersion = %d, want 8", DriveShareAgentVersion)

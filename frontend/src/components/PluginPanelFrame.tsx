@@ -56,6 +56,10 @@ export const PluginPanelFrame: React.FC<Props> = ({ locale, panel, assetToken, a
     }
     const dir = localeDir(locale)
     const messages = getPluginMessageBundle(panel.pluginId ?? '', locale)
+    // bridgeApi 1.0 events (bridgeContract.ts).
+    win.postMessage({ type: 'reims:event', event: 'theme.changed', data: { appearance, tokens } }, '*')
+    win.postMessage({ type: 'reims:event', event: 'locale.changed', data: { locale, dir, messages } }, '*')
+    // Pre-1.0 message types, kept for panels written before the bridge contract.
     win.postMessage({ type: 'reims:theme', appearance, locale, dir, tokens, messages }, '*')
     win.postMessage({ type: 'reims:i18n', locale, dir, messages }, '*')
   }
