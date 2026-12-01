@@ -315,7 +315,7 @@ func (a *App) startVMLegacy(name string) error {
 	}
 
 	if prep.Runtime.Manifest.HasCapability("display-fixed-mode") &&
-		host.ShouldUseFixedGuestMode(curDetail.Borderless, curDetail.Resolution, rep.PrimaryDisplay) {
+		vmstart.UsesFixedGuestMode(curDetail.Directory, rep.Displays, curDetail.Borderless, curDetail.Resolution) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
 	if prep.Runtime.Manifest.HasCapability("client-window-close") {

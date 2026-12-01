@@ -103,12 +103,14 @@ type App struct {
 	pendingChanges map[string][]PendingChange
 	rebootWatchers map[string]rebootWatcherEntry
 	nextWatcherID  uint64
+
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
 	guestToolsConfigLocks sync.Map
 	vmDeleteEpochs        map[string]uint64
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
 	imeBridge             *host.IMEBridge
+
 	trayMgr        *tray.Manager
 	allowQuit      bool
 	quitMode       string
@@ -133,6 +135,9 @@ type App struct {
 	uiHealth       uiHealthState
 	themeMode      string
 	vmClosePrompts sync.Map
+	displayHost    vmDisplayHost
+
+	displayPlacements sync.Map
 
 	keymapMu          sync.Mutex
 	keymapPIDs        map[string]int
@@ -169,6 +174,7 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		diskPaths:      make(map[string]cachedDiskPath),
 		procSamples:    make(map[string]host.ProcessSample),
 		uiHealth:       uiHealthState{windowHidden: launch.Background},
+		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
 	return a, Lifecycle{
 		OnStartup:              a.startup,

@@ -515,6 +515,38 @@ export namespace app {
 	        this.live_read_error = source["live_read_error"];
 	    }
 	}
+	export class VMDisplayStatus {
+	    target_display: string;
+	    effective_display: string;
+	    fallback_to_primary: boolean;
+	    connected: boolean;
+	    displays: host.DisplayInfo[];
+	    display_presets: host.DisplayPreset[];
+	    fullscreen_hidpi: boolean;
+	    hidpi_advice: string;
+	    running: boolean;
+	    applied_live: boolean;
+	    move_error?: string;
+
+	    static createFrom(source: Partial<VMDisplayStatus> | string = {}) {
+	        return new VMDisplayStatus(source);
+	    }
+
+	    constructor(source: Partial<VMDisplayStatus> | string = {}) {
+	        const status: Partial<VMDisplayStatus> = (typeof source === "string" ? JSON.parse(source) : source) || {};
+	        this.target_display = status.target_display ?? "";
+	        this.effective_display = status.effective_display ?? "";
+	        this.fallback_to_primary = status.fallback_to_primary ?? false;
+	        this.connected = status.connected ?? false;
+	        this.displays = (status.displays || []).map(display => new host.DisplayInfo(display));
+	        this.display_presets = (status.display_presets || []).map(preset => new host.DisplayPreset(preset));
+	        this.fullscreen_hidpi = status.fullscreen_hidpi ?? false;
+	        this.hidpi_advice = status.hidpi_advice ?? "";
+	        this.running = status.running ?? false;
+	        this.applied_live = status.applied_live ?? false;
+	        this.move_error = status.move_error;
+	    }
+	}
 	export class VMAffinityUpdate {
 	    mode: string;
 	    cpus?: number[];
@@ -946,6 +978,7 @@ export namespace host {
 	}
 	export class DisplayInfo {
 	    name?: string;
+	    friendly_name?: string;
 	    width: number;
 	    height: number;
 	    scale_pct: number;
@@ -961,6 +994,7 @@ export namespace host {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.friendly_name = source["friendly_name"];
 	        this.width = source["width"];
 	        this.height = source["height"];
 	        this.scale_pct = source["scale_pct"];
