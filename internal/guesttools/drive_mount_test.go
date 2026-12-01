@@ -123,6 +123,20 @@ test "$(wc -l <"$MOUNT_STATE")" -eq 1
 	}
 }
 
+func TestShellSingleQuoteAndAgentVersion(t *testing.T) {
+	if !strings.Contains(string(GuestAgentScript()), `\"agent_version\":8}`) {
+		t.Fatal("GuestAgentScript must report agent_version 8")
+	}
+	if DriveShareAgentVersion != 8 {
+		t.Fatalf("DriveShareAgentVersion = %d, want 8", DriveShareAgentVersion)
+	}
+	got := shellSingleQuote(`mac's "$(id)"` + " `uname` \\")
+	want := `'mac'\''s "$(id)"` + " `uname` \\'"
+	if got != want {
+		t.Fatalf("shellSingleQuote = %s, want %s", got, want)
+	}
+}
+
 func scriptSection(t *testing.T, script, start, end string) string {
 	t.Helper()
 	startAt := strings.Index(script, start)

@@ -1,7 +1,17 @@
-// Single source of truth for UI Contract v1 (docs/plugin-architecture.md §5.1).
-// Renaming or removing any part, state attribute, or token here is a uiApi major bump.
+// Single source of truth for UI Contract v2 (docs/plugin-architecture.md §5.1, §6.3).
+// Renaming or removing any stable entry here is a uiApi major bump.
+//
+// Every entry is either stable or experimental. Stable entries must be emitted
+// by the host (scripts/check-ui-contract.mjs fails the build otherwise) and are
+// covered by the compatibility promise. Experimental entries are part of the
+// published shape so plugins can be written against it, but the host does not
+// render them yet: `plugin doctor` warns, and they carry no compatibility
+// promise until promoted. Promote an entry by moving it into the stable list
+// in the same change that renders it. The Go side mirrors slots, layout
+// options, icon names and view locations in internal/plugin/contract.go, and a
+// Go test keeps both in step.
 
-export const UI_API_VERSION = '1.0.0' as const
+export const UI_API_VERSION = '2.0.0' as const
 
 export const UI_CONTRACT_PARTS = [
   'rg-p-shell',

@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"os"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
 	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 
 	"github.com/wailsapp/wails/v2"
@@ -49,6 +51,10 @@ func main() {
 		cancel()
 	}
 
+	if err := config.CheckFirstRunIsolation(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	app.RegisterLicenseTexts(licenseText, noticeText)
 	desktopApp, hooks := app.New(trayIconPNG, launch)
 	err := wails.Run(&options.App{

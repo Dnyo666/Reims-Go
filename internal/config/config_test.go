@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,5 +91,24 @@ func TestLegacyCandidateChannelReadsAsAlpha(t *testing.T) {
 	}
 	if cfg.RuntimeChannel != "alpha" {
 		t.Fatalf("runtime_channel = %q, want alpha", cfg.RuntimeChannel)
+	}
+}
+
+// The first-run test mode must not be able to repoint the real data folder
+// record, so it needs its own location file.
+func TestFirstRunNeedsItsOwnLocationFile(t *testing.T) {
+	t.Setenv("REIMS_GO_FIRST_RUN", "1")
+	t.Setenv("REIMS_GO_LOCATION_FILE", "")
+	if err := CheckFirstRunIsolation(); !errors.Is(err, ErrFirstRunNotIsolated) {
+		t.Fatalf("FIRST_RUN without location file: err = %v", err)
+	}
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
+	if err := CheckFirstRunIsolation(); err != nil {
+		t.Fatalf("FIRST_RUN with location file: %v", err)
+	}
+	t.Setenv("REIMS_GO_FIRST_RUN", "")
+	t.Setenv("REIMS_GO_LOCATION_FILE", "")
+	if err := CheckFirstRunIsolation(); err != nil {
+		t.Fatalf("normal launch: %v", err)
 	}
 }

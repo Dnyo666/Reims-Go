@@ -1,18 +1,21 @@
 export namespace app {
 	
 	export class AppState {
+	    quit_mode?: string;
 	    config?: config.Config;
 	    host: host.Report;
 	    optimizations: host.Optimization[];
 	    runtimes: runtime.Installed[];
 	    active_runtime?: runtime.Installed;
 	    can_suspend: boolean;
-	    vms: reims.VMListItem[];
+	    vms: driver.VMListItem[];
 	    transitions: Record<string, string>;
 	    pending_changes: Record<string, Array<PendingChange>>;
 	    active_guides?: string[];
 	    install_guide_enabled?: boolean;
 	    needs_setup: boolean;
+	    data_root_status: dataroot.Status;
+	    data_root_message?: string;
 	    app_version: string;
 	    safe_mode?: boolean;
 	    plugin_crash_detected?: boolean;
@@ -26,18 +29,21 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.quit_mode = source["quit_mode"];
 	        this.config = this.convertValues(source["config"], config.Config);
 	        this.host = this.convertValues(source["host"], host.Report);
 	        this.optimizations = this.convertValues(source["optimizations"], host.Optimization);
 	        this.runtimes = this.convertValues(source["runtimes"], runtime.Installed);
 	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
 	        this.can_suspend = source["can_suspend"];
-	        this.vms = this.convertValues(source["vms"], reims.VMListItem);
+	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
 	        this.transitions = source["transitions"];
 	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
 	        this.active_guides = source["active_guides"];
 	        this.install_guide_enabled = source["install_guide_enabled"];
 	        this.needs_setup = source["needs_setup"];
+	        this.data_root_status = this.convertValues(source["data_root_status"], dataroot.Status);
+	        this.data_root_message = source["data_root_message"];
 	        this.app_version = source["app_version"];
 	        this.safe_mode = source["safe_mode"];
 	        this.plugin_crash_detected = source["plugin_crash_detected"];
@@ -181,11 +187,11 @@ export namespace app {
 	    description: string;
 	    status: string;
 	    speed: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NetworkAdapter(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.index = source["index"];
@@ -421,11 +427,11 @@ export namespace app {
 	export class VMNetworkPlan {
 	    npcap_installed: boolean;
 	    running_vms: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkPlan(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.npcap_installed = source["npcap_installed"];
@@ -441,11 +447,11 @@ export namespace app {
 	    notes: string[];
 	    mode: string;
 	    running: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.adapters = this.convertValues(source["adapters"], NetworkAdapter);
@@ -457,7 +463,7 @@ export namespace app {
 	        this.mode = source["mode"];
 	        this.running = source["running"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -553,6 +559,7 @@ export namespace config {
 	    runtime_channel?: string;
 	    app_update_channel?: string;
 	    minimize_to_tray?: boolean;
+	    sync_host_memory_smbios?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -568,6 +575,36 @@ export namespace config {
 	        this.runtime_channel = source["runtime_channel"];
 	        this.app_update_channel = source["app_update_channel"];
 	        this.minimize_to_tray = source["minimize_to_tray"];
+	        this.sync_host_memory_smbios = source["sync_host_memory_smbios"];
+	    }
+	}
+
+}
+
+export namespace dataroot {
+	
+	export class Status {
+	    dir: string;
+	    read_only: boolean;
+	    reason?: string;
+	    detail?: string;
+	    version: number;
+	    known: number;
+	    migrated?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dir = source["dir"];
+	        this.read_only = source["read_only"];
+	        this.reason = source["reason"];
+	        this.detail = source["detail"];
+	        this.version = source["version"];
+	        this.known = source["known"];
+	        this.migrated = source["migrated"];
 	    }
 	}
 
@@ -591,6 +628,60 @@ export namespace driver {
 	        this.name = source["name"];
 	        this.dir = source["dir"];
 	        this.options = source["options"];
+	    }
+	}
+	export class DiskCompactResult {
+	    path: string;
+	    before_bytes: number;
+	    after_bytes: number;
+	    reclaimed_bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiskCompactResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.before_bytes = source["before_bytes"];
+	        this.after_bytes = source["after_bytes"];
+	        this.reclaimed_bytes = source["reclaimed_bytes"];
+	    }
+	}
+	export class DiskResizeResult {
+	    path: string;
+	    old_virtual_bytes: number;
+	    new_virtual_bytes: number;
+	    guest_expand_cmd: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiskResizeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.old_virtual_bytes = source["old_virtual_bytes"];
+	        this.new_virtual_bytes = source["new_virtual_bytes"];
+	        this.guest_expand_cmd = source["guest_expand_cmd"];
+	    }
+	}
+	export class DiskSnapshot {
+	    id: string;
+	    name: string;
+	    created_at: number;
+	    vm_state_bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiskSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.created_at = source["created_at"];
+	        this.vm_state_bytes = source["vm_state_bytes"];
 	    }
 	}
 	export class DriverSummary {
@@ -636,6 +727,66 @@ export namespace driver {
 		    }
 		    return a;
 		}
+	}
+	export class VMInfo {
+	    name: string;
+	    driver_id: string;
+	    driver_name?: string;
+	    state: string;
+	    pid?: number;
+	    cpus?: number;
+	    memory?: string;
+	    disk_summary?: string;
+	    disk_path?: string;
+	    directory?: string;
+	    network?: boolean;
+	    ssh_port?: number;
+	    capabilities?: string[];
+	    driver_data?: Record<string, any>;
+	    driver_unavailable?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.driver_id = source["driver_id"];
+	        this.driver_name = source["driver_name"];
+	        this.state = source["state"];
+	        this.pid = source["pid"];
+	        this.cpus = source["cpus"];
+	        this.memory = source["memory"];
+	        this.disk_summary = source["disk_summary"];
+	        this.disk_path = source["disk_path"];
+	        this.directory = source["directory"];
+	        this.network = source["network"];
+	        this.ssh_port = source["ssh_port"];
+	        this.capabilities = source["capabilities"];
+	        this.driver_data = source["driver_data"];
+	        this.driver_unavailable = source["driver_unavailable"];
+	    }
+	}
+	export class VMListItem {
+	    name: string;
+	    driver_id?: string;
+	    dir: string;
+	    pid?: number;
+	    state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMListItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.driver_id = source["driver_id"];
+	        this.dir = source["dir"];
+	        this.pid = source["pid"];
+	        this.state = source["state"];
+	    }
 	}
 
 }
@@ -754,6 +905,22 @@ export namespace host {
 	        this.compat_detail = source["compat_detail"];
 	    }
 	}
+	export class HostMemorySpec {
+	    speed_mhz?: number;
+	    memory_type?: number;
+	    type_name?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HostMemorySpec(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.speed_mhz = source["speed_mhz"];
+	        this.memory_type = source["memory_type"];
+	        this.type_name = source["type_name"];
+	    }
+	}
 	export class LogicalCPUInfo {
 	    index: number;
 	    core_index: number;
@@ -832,6 +999,7 @@ export namespace host {
 	    total_ram_gb: number;
 	    avail_ram_gb: number;
 	    memory_load_pct: number;
+	    memory_spec?: HostMemorySpec;
 	    commit_avail_gb: number;
 	    commit_limit_gb: number;
 	    data_root: string;
@@ -842,6 +1010,7 @@ export namespace host {
 	    whpx_caps: WHPXCapabilities;
 	    needs_cold_reboot_workaround: boolean;
 	    gpus: GPUInfo[];
+	    vulkan_probe_error?: string;
 	    recommended_gpu?: GPUInfo;
 	    displays?: DisplayInfo[];
 	    primary_display?: DisplayInfo;
@@ -877,6 +1046,7 @@ export namespace host {
 	        this.total_ram_gb = source["total_ram_gb"];
 	        this.avail_ram_gb = source["avail_ram_gb"];
 	        this.memory_load_pct = source["memory_load_pct"];
+	        this.memory_spec = this.convertValues(source["memory_spec"], HostMemorySpec);
 	        this.commit_avail_gb = source["commit_avail_gb"];
 	        this.commit_limit_gb = source["commit_limit_gb"];
 	        this.data_root = source["data_root"];
@@ -887,6 +1057,7 @@ export namespace host {
 	        this.whpx_caps = this.convertValues(source["whpx_caps"], WHPXCapabilities);
 	        this.needs_cold_reboot_workaround = source["needs_cold_reboot_workaround"];
 	        this.gpus = this.convertValues(source["gpus"], GPUInfo);
+	        this.vulkan_probe_error = source["vulkan_probe_error"];
 	        this.recommended_gpu = this.convertValues(source["recommended_gpu"], GPUInfo);
 	        this.displays = this.convertValues(source["displays"], DisplayInfo);
 	        this.primary_display = this.convertValues(source["primary_display"], DisplayInfo);
@@ -967,6 +1138,31 @@ export namespace installer {
 	        this.build = source["build"];
 	        this.posted = source["posted"];
 	        this.size = source["size"];
+	    }
+	}
+
+}
+
+export namespace opencore {
+	
+	export class SMBIOSIdentity {
+	    model: string;
+	    serial: string;
+	    mlb: string;
+	    uuid: string;
+	    rom?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SMBIOSIdentity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.model = source["model"];
+	        this.serial = source["serial"];
+	        this.mlb = source["mlb"];
+	        this.uuid = source["uuid"];
+	        this.rom = source["rom"];
 	    }
 	}
 
@@ -2280,60 +2476,6 @@ export namespace reims {
 	        this.start = source["start"];
 	    }
 	}
-	export class DiskCompactResult {
-	    path: string;
-	    before_bytes: number;
-	    after_bytes: number;
-	    reclaimed_bytes: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new DiskCompactResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.before_bytes = source["before_bytes"];
-	        this.after_bytes = source["after_bytes"];
-	        this.reclaimed_bytes = source["reclaimed_bytes"];
-	    }
-	}
-	export class DiskResizeResult {
-	    path: string;
-	    old_virtual_bytes: number;
-	    new_virtual_bytes: number;
-	    guest_expand_cmd: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new DiskResizeResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.old_virtual_bytes = source["old_virtual_bytes"];
-	        this.new_virtual_bytes = source["new_virtual_bytes"];
-	        this.guest_expand_cmd = source["guest_expand_cmd"];
-	    }
-	}
-	export class DiskSnapshot {
-	    id: string;
-	    name: string;
-	    created_at: number;
-	    vm_state_bytes: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new DiskSnapshot(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.created_at = source["created_at"];
-	        this.vm_state_bytes = source["vm_state_bytes"];
-	    }
-	}
 	export class SetOpts {
 	    name: string;
 	    cpus?: number;
@@ -2523,7 +2665,7 @@ export namespace reims {
 	        this.guest_lang = source["guest_lang"];
 	        this.suspend_info = this.convertValues(source["suspend_info"], SuspendInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2541,24 +2683,6 @@ export namespace reims {
 		    }
 		    return a;
 		}
-	}
-	export class VMListItem {
-	    name: string;
-	    dir: string;
-	    pid?: number;
-	    state: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new VMListItem(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.dir = source["dir"];
-	        this.pid = source["pid"];
-	        this.state = source["state"];
-	    }
 	}
 	export class ValidationIssue {
 	    field: string;
@@ -2722,6 +2846,9 @@ export namespace runtime {
 	    name_en: string;
 	    required_files?: string[];
 	    default_api_version?: string;
+	    control_executable?: string;
+	    utility_executable?: string;
+	    control_qemu_env?: string;
 	    builtin?: boolean;
 	    plugin_id?: string;
 	
@@ -2737,6 +2864,9 @@ export namespace runtime {
 	        this.name_en = source["name_en"];
 	        this.required_files = source["required_files"];
 	        this.default_api_version = source["default_api_version"];
+	        this.control_executable = source["control_executable"];
+	        this.utility_executable = source["utility_executable"];
+	        this.control_qemu_env = source["control_qemu_env"];
 	        this.builtin = source["builtin"];
 	        this.plugin_id = source["plugin_id"];
 	    }

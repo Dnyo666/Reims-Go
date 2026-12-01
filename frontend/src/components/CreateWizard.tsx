@@ -62,7 +62,7 @@ interface Props {
 
 const REVIEW_STEP = 5
 
-// Which wizard step owns each ValidationIssue.field (internal/driver/reims/reims.go ValidateCreate).
+// Which wizard step owns each ValidationIssue.field (internal/macos/reims/reims.go ValidateCreate).
 const STEP_OF_FIELD: Record<string, number> = {
   installer: 1, disk: 1, macos: 1, guest_lang: 1,
   cpus: 2, memory: 2,

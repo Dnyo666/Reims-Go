@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func newTestCoordinator(t *testing.T) {

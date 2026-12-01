@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
-	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -137,7 +137,7 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 		return result, err
 	}
 	a.mu.Lock()
-	transition := a.transitions[name]
+	transition := a.transitions[vmKey(name)]
 	a.mu.Unlock()
 	result.Running = networkVMRunning(reims.VMListItem{}, d, transition)
 	for _, item := range list {
@@ -186,7 +186,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if err != nil {
 		return VMNetworkSettings{}, err
 	}
-	d, release, err := vmstart.LockMutableVM(ctx, c, name)
+	d, release, err := startprep.LockMutableVM(ctx, c, name)
 	if err != nil {
 		return VMNetworkSettings{}, err
 	}
@@ -199,7 +199,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 		return VMNetworkSettings{}, err
 	}
 	a.mu.Lock()
-	transition := a.transitions[name]
+	transition := a.transitions[vmKey(name)]
 	a.mu.Unlock()
 	running := networkVMRunning(reims.VMListItem{}, d, transition)
 	for _, item := range list {

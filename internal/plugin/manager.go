@@ -48,12 +48,12 @@ type ActiveThemePayload struct {
 // Manager coordinates Registry, StateStore, package installation, safe mode,
 // settings, themes, AssetServer, Broker, and L3 Sidecar supervisors.
 type Manager struct {
-	opts       ManagerOptions
-	layout     PluginsLayout
-	store      *StateStore
-	registry   *Registry
-	broker     *Broker
-	assets     *AssetServer
+	opts     ManagerOptions
+	layout   PluginsLayout
+	store    *StateStore
+	registry *Registry
+	broker   *Broker
+	assets   *AssetServer
 
 	mu            sync.RWMutex
 	state         *StateFile
@@ -113,12 +113,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Registry() *Registry       { return m.registry }
-func (m *Manager) Broker() *Broker           { return m.broker }
-func (m *Manager) Assets() *AssetServer      { return m.assets }
-func (m *Manager) Layout() PluginsLayout     { return m.layout }
-func (m *Manager) SafeMode() bool            { return m.safeMode }
-func (m *Manager) CrashDetected() bool       { return m.crashDetected }
+func (m *Manager) Registry() *Registry   { return m.registry }
+func (m *Manager) Broker() *Broker       { return m.broker }
+func (m *Manager) Assets() *AssetServer  { return m.assets }
+func (m *Manager) Layout() PluginsLayout { return m.layout }
+func (m *Manager) SafeMode() bool        { return m.safeMode }
+func (m *Manager) CrashDetected() bool   { return m.crashDetected }
 
 // DesiredFor returns whether pluginID should be enabled according to state.json,
 // falling back to defaultEnabled if no saved record exists.
@@ -718,9 +718,17 @@ func (m *Manager) Remove(ctx context.Context, id string, purgeData bool) error {
 // records so the caller can carry their choices over. Nothing is saved when
 // none of the IDs has a record.
 func (m *Manager) RetireRecords(ids []string) (map[string]*PluginRecord, error) {
+	return m.RetireRecordsInto(ids, "", nil)
+}
+
+// RetireRecordsInto drops the state.json records of ids and, in the same save,
+// merges the app settings carry derives from them into target's record. One
+// write means a crash cannot drop an old record without the setting that
+// replaced it. carry may be nil.
+func (m *Manager) RetireRecordsInto(ids []string, target string, carry func(removed map[string]*PluginRecord) map[string]any) (map[string]*PluginRecord, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.state == nil {
+		m.mu.Unlock()
 		return nil, m.stateNotLoadedErr()
 	}
 	removed := map[string]*PluginRecord{}
@@ -731,9 +739,34 @@ func (m *Manager) RetireRecords(ids []string) (map[string]*PluginRecord, error) 
 		}
 	}
 	if len(removed) == 0 {
+		m.mu.Unlock()
 		return removed, nil
 	}
-	return removed, m.store.Save(m.state)
+	var carried map[string]any
+	if carry != nil && target != "" {
+		carried = carry(removed)
+	}
+	if len(carried) > 0 {
+		rec := m.state.Plugins[target]
+		if rec == nil {
+			rec = &PluginRecord{ID: target}
+			m.state.Plugins[target] = rec
+		}
+		if rec.AppSettings == nil {
+			rec.AppSettings = map[string]any{}
+		}
+		for k, v := range carried {
+			rec.AppSettings[k] = v
+		}
+		rec.UpdatedAt = time.Now()
+	}
+	err := m.store.Save(m.state)
+	cb := m.opts.OnSettingsChanged
+	m.mu.Unlock()
+	if err == nil && len(carried) > 0 && cb != nil {
+		cb(target, "")
+	}
+	return removed, err
 }
 
 func (m *Manager) stateNotLoadedErr() error {

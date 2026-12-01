@@ -60,7 +60,7 @@
 flowchart TB
     subgraph Exe["reims-go.exe（可信核心）"]
         Reg["扩展点注册表\n依赖解析 · 可逆副作用 · Reconcile"]
-        Builtin["内置扩展（编译期注册）\n核心：reims 驱动 · 默认主题 · 启动准备 · 兼容补偿\n可选：宿客桥接 · 剪贴板 · 输入服务 · 窗口安装引导 · reims-vgpu 运行时种类"]
+        Builtin["内置扩展（编译期注册）\n核心：默认主题\n可选：macOS 客体驱动 · 宿客桥接 · 剪贴板 · 输入服务 · reims-vgpu 运行时种类"]
         Mgr["插件管理器\n清单校验 · 事务安装 · 状态 · 安全模式"]
         Broker["Host API 代理\n权限校验 · 脱敏 · 限流 · 审计"]
         Sup["进程监管器\nJob Object · 重启退避 · 健康检查"]
@@ -106,10 +106,11 @@ flowchart TB
 
 扩展点先由内置功能使用一遍再对外开放。内置功能分两类，判断标准是用户关掉它之后，是「少了一项功能」还是「已有功能坏掉」：
 
-- **核心** `builtin.core`：Reims-Go 离开它就无法运行 macOS 虚拟机的部分，包括 reims 驱动（驱动 id 仍为 `builtin.driver.reims-macos`）、默认主题（主题 id 仍为 `builtin.theme.default`）、启动准备（离线辅助盘、恢复模式引导切换、引导语言重放）与宿主兼容补偿（WHPX 降级、Win10 冷重启）。它是**系统插件**：始终启用，不能停用或卸载，插件页显示为一行「始终启用」，不参与「使用中」检查。两项兼容补偿作为核心的应用级设置保留开关，仅供排障。启动准备在同一个 `vm.beforeStart` 处理器里按固定顺序执行，引导语言重放必须在恢复模式切换（可能重建 OpenCore）之后。
+- **核心** `builtin.core`：只保留客体无关的默认主题（主题 id 为 `builtin.theme.default`）。它是**系统插件**：始终启用，不能停用或卸载，不出现在插件页与 `plugin list` 中（按 ID 查询仍可见），不参与「使用中」检查。
+- **macOS 客体插件** `builtin.guest.macos`：注册代码位于 `internal/macos/guest`，静态声明 reims 驱动（驱动 id 仍为 `builtin.driver.reims-macos`）、宿主体检、启动准备、WHPX 降级、Win10 冷重启和安装引导。它是可停用插件，过渡期默认启用以保留升级行为；有 VM 运行时不能停用，停用后宿主内的 macOS 原生页面与流程（创建、设置、Guest Tools 挂载、安装与恢复等）一并拒绝执行，直到重新启用。安装引导保留独立应用级开关。启动准备暂经 `vm.beforeStart`，下一步改由驱动自己执行，见 [guest-plugin-migration.md](guest-plugin-migration.md) 步骤 2。
 - **可选内置扩展**：Guest Tools 传输服务、剪贴板互通、宿主输入服务、虚拟机窗口安装引导。经同一注册表注册、可独立启停、停用后零残留，停用即真正停止（不被其他调用方重新拉起）。首批示例为默认开启的剪贴板互通（见 §5.4）。
 
-核心由曾经拆开的七个内置插件合并而来（`builtin.RetiredIDs`）。启动时删除 `state.json` 中这些旧 ID 的记录，关闭过的兼容补偿转为对应的核心设置；启动 VM 时，参数归属账本中旧 ID 名下的片段移交给核心，继续沿用而不是被当作已卸载插件的残留剥离。
+旧版曾把 macOS 驱动、兼容补偿、安装引导与准备步骤拆成多个内置插件。数据布局 v2 的迁移删除这些旧 ID 的记录：显式设置与旧安装引导启停状态转入 `builtin.guest.macos`，参数账本中已知 macOS 条目也转给该插件；无关插件与宿主参数保持原所有者。
 
 ---
 
@@ -119,7 +120,8 @@ flowchart TB
 
 - 每个已启用插件（含内置）拥有一个作用域，所有注册行为（提供服务、贡献扩展点、订阅事件、后台服务、Win32 钩子、QMP 监视）都登记一个释放函数；停用、卸载或升级时**逆序释放**，激活中途失败则回滚已登记项。
 - 插件声明 `requires` / `provides`（服务名 + 版本范围）。Reconcile 先关后开：先释放不再需要的插件及依赖其服务的插件，再按依赖求不动点激活。状态为 `off / pending / active / degraded / failed`。
-- **使用中不可移除**：仍有 VM 归属的驱动、仍被 VM 使用的运行时，不可停用或卸载；使用情况查询失败按「使用中」处理。
+- **使用中不可移除**：仍有 VM 归属的驱动不可卸载，仍被 VM 使用的运行时不可删除；使用情况查询失败按「使用中」处理。
+- **运行中不可停用**：驱动的 VM 只要有一台处于停止、挂起或损坏以外的状态，就不能停用其插件；状态查询失败同样拒绝。VM 都已停止或挂起时可以停用：VM 文件与挂起状态保留，显示为「驱动不可用」，不能启动、恢复或修改，重新启用后恢复。插件页停用这类插件前先弹窗说明。
 - 内置扩展通过 `pluginApi` 版本做兼容检查；激活 panic 转为 `failed` 并回滚。
 
 ### 4.2 扩展点目录
@@ -137,10 +139,11 @@ flowchart TB
 | `hooks` | Builtin · L1 · L2 · L3 | 有序列表 | 按事件模式（§4.3） |
 | `commands` | Builtin · L2 · L3 | 按 id | 报错并提示 |
 | `menus` / `vmCards` / `settingsPages` / `statusItems` | 声明式 | 列表，设数量上限 | 隐藏该项 |
-| `panels` | L4 iframe | 限定槽位 | 错误占位 + 重试 |
+| `panels` | L4 iframe，嵌在槽位内 | 限定槽位，限高 | 错误占位 + 重试 |
+| `views` | L4 iframe，整页或标签页（§5.6） | 按位置设数量上限 | 错误页 + 重试；不影响其他视图 |
 | `diagnostics` | Builtin · L3 | 列表 | 跳过；输出强制脱敏 |
 
-UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`、`settings.plugin`，后续按真实需求再增加 `sidebar.footer`、`statusbar.right`、`create.source`；插件只能向已声明槽位贡献。
+UI 槽位采用「声明即占有」：插件只能向宿主槽位目录（§5.1）中的槽位贡献。目录中的每个槽位、每种视图位置都必须由宿主实际渲染，前端构建检查覆盖这一点；不能出现可以声明、界面上却不显示的位置（§6.3）。
 
 ### 4.3 Hook 事件与分发模式
 
@@ -185,11 +188,14 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | 契约 | 内容 |
 | :--- | :--- |
 | 设计令牌 | 单一来源（令牌数据同时生成 CSS 变量与前端常量），覆盖颜色、字体排印、形状、阴影、动效时长与缓动、层级；动效档位（含系统「减少动态效果」）在一处解析为文档属性，样式与脚本读同一个值 |
-| 部件 | 关键区域与控件挂稳定的部件类名（如 `rg-p-sidebar`、`rg-p-vm-header`、`rg-p-statusbar`），每个部件一个独立类名，便于浏览器按类名分桶匹配；主题选择器只允许使用部件、状态属性与令牌，不得依赖内部类名或界面文字 |
-| 状态属性 | 文档与区域上的只读状态：外观、当前视图、VM 显示状态、忙碌态、是否有错误、侧栏折叠 |
-| 槽位锚点 | 装饰与扩展内容的挂载点（如侧栏底部、VM 预览四角、状态栏、空状态区） |
+| 部件 | 区域与控件挂稳定的部件类名，每个部件一个独立类名，便于浏览器按类名分桶匹配；主题选择器只允许使用部件、状态属性与令牌，不得依赖内部类名或界面文字。区域级：`rg-p-shell`、`rg-p-titlebar`、`rg-p-sidebar`、`rg-p-nav`、`rg-p-main`、`rg-p-vm-page`、`rg-p-statusbar`、`rg-p-logpanel`、`rg-p-settings` 等；控件级：`rg-p-nav-group`、`rg-p-nav-item`、`rg-p-button`、`rg-p-icon-button`、`rg-p-card`、`rg-p-badge`、`rg-p-tabs`、`rg-p-tab`、`rg-p-menu`、`rg-p-menu-item`、`rg-p-dialog`、`rg-p-toast`、`rg-p-tooltip`、`rg-p-input`、`rg-p-switch`、`rg-p-progress`、`rg-p-vm-actions`、`rg-p-plugin-view` |
+| 状态属性 | 文档级只读状态：外观、动效档位、语种与书写方向、当前视图、侧栏折叠、安全模式、布局选项；逐项状态：导航项与 VM 区域带 `data-vm-state`、`data-driver`、`data-selected`、`data-busy`，按钮带 `data-variant`、`data-busy`，对话框与提示条带 `data-tone`。主题可据此为单个 VM 条目做动效，不必解析界面文字 |
+| 槽位目录 | 每个槽位声明上限与可挂内容（装饰、SDK 挂载、`panels`、`menus`、`statusItems`）：`titlebar.center`、`sidebar.header`、`sidebar.footer`、`nav.item.trailing`（逐个 VM 条目）、`vm.header.trailing`、`vm.toolbar`、`vm.card`、`vm.preview.tl/tr/bl/br`、`statusbar.left`、`statusbar.right`、`empty.state`、`create.source`、`settings.plugin` |
+| 图层 | 全窗口背景层 `layer.background` 与前景装饰层 `layer.overlay`：不拦截指针、不参与焦点，「减少动态效果」时停播动画；用于动态壁纸、粒子与满屏吉祥物 |
+| 布局选项 | 主题清单的 `layout` 声明：侧栏位置（左/右）、侧栏形态（完整/图标窄栏/悬浮）、密度（紧凑/常规/宽松）、标题栏样式。只改摆放与尺寸，不能隐藏操作入口 |
+| 图标 | 宿主公开图标名清单（如 `start`、`stop`、`settings`、`plugin`、`vm.state.running`）；主题以 `icons` 映射到包内单色 SVG，宿主按令牌着色 |
 
-契约内的部件、状态属性与令牌的重命名或删除属于 `uiApi` 主版本变更；前端构建检查契约中的每个部件仍由某个组件输出。
+契约内的部件、状态属性、槽位、图层、布局选项、图标名与令牌的重命名或删除属于 `uiApi` 主版本变更；前端构建检查契约中的每个部件、槽位与图层都由某个组件输出（§6.3）。
 
 **三档主题能力**
 
@@ -203,6 +209,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 
 - 生命周期：主题脚本导出装载函数，所有订阅、计时器与挂载都登记释放函数；切换或停用主题时逆序拆除，单个功能抛错不影响其余功能。
 - 只读状态订阅：非敏感的 VM 摘要、任务进度、当前视图、外观；不提供原始路径与敏感字段。
+- 事件流：VM 状态变化（含过渡态）、任务开始/进度/结束、提示条出现、视图切换，供主题做转场动画，不必轮询状态。
 - 宿主提供的页面观察总线、帧读写管线与按部件查询：主题不自建节点观察者，也不整页查询文档。
 - 槽位挂载：框架无关的 DOM 挂载，不共享宿主的 React 实例，避免随宿主依赖升级断裂。
 - 受限动作：仅开放非破坏性界面动作（折叠侧栏、打开设置、前置 VM 窗口等）；启停、删除、配置写入不在 SDK 中。
@@ -214,7 +221,8 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 - 样式清洗：禁止外部 `url()` 与远程 `@import`，资源只能引用包内清单中的文件；窗口拖拽区、焦点环与最小点击热区等可用性属性由宿主在更高层保留，不被主题覆盖。
 - 同一时刻只启用一个主题包，切换时先停用旧主题再装载新主题；安全模式一律回到内置主题。
 - 首帧前按当前主题内联令牌防闪烁；无边框窗口的标题栏由前端绘制，可随主题变化。
-- 主题只改视觉与交互呈现，不改文案、信息层级与操作入口（[`design-guidelines.md`](design-guidelines.md) 的主操作与破坏性操作约束由宿主守住）。
+- 主题只改视觉与交互呈现，不改文案、信息层级与操作入口（[`design-guidelines.md`](design-guidelines.md) 的主操作与破坏性操作约束由宿主守住）。布局选项可以挪动区域、改变侧栏形态，但 VM 列表、新建、设置与插件入口始终可达。
+- 主题不提供功能页面；需要自有界面的插件走 §5.6 的视图，不经 `ui:script`。
 - 需要读写用户文件或常驻服务的主题，以同包 L3 Sidecar 实现。
 - 开发支持：`reims-go plugin link` 链接本地目录并热重载；`reims-go plugin doctor` 校验样式只使用契约内的部件、状态属性与令牌。
 
@@ -228,16 +236,17 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 
 ### 5.3 非 macOS 虚拟机（客体驱动，L3）
 
-**驱动抽象**：当前 `internal/app`、`internal/vmstart`、`internal/cli` 直接依赖 `internal/driver/reims` 的具体类型。抽象后：
+**驱动抽象**：当前 `internal/app`、`internal/vmstart`、`internal/cli` 直接依赖 `internal/macos/reims` 的具体类型。抽象后：
 
 | 层 | 内容 |
 | :--- | :--- |
 | 通用 VM 模型 | 驱动 id + 名称、状态（`stopped / running / broken` 与过渡态）、CPU / 内存 / 磁盘摘要、目录、能力位 |
 | 驱动专有数据 | 不透明扩展字段 + 驱动提供的创建/设置 JSON Schema（宿主原生渲染，标注生效时机） |
 | 能力位 | `snapshot`、`cow_clone`、`resize`、`qmp`、`ssh`、`guest_tools`、`affinity`、`opencore`、`recovery`、`cloud_init`、`uefi_iso` 等；UI 与 CLI 按能力位显隐操作 |
-| 驱动动作 | `List / Show / ValidateCreate / Create / ValidateSet / Set / Start / Stop / Delete`，可选快照、派生、扩容与通用 `InvokeAction` |
+| 驱动动作 | `List / Show / ValidateCreate / Create / ValidateSet / Set / Start / Stop / Delete`，可选 `SnapshotDriver`、`CloneDriver`、`DiskDriver` 与通用 `InvokeAction`；存储调用由生命周期先解析 `VMRef`，结果使用 `driver.DiskSnapshot / DiskResizeResult / DiskCompactResult` |
 
 - **VM 归属**：VM 目录内的标记文件 `.reims-go-driver` 记录驱动 id；无标记的存量 VM 归属 `builtin.driver.reims-macos`，并由数据迁移补写标记（[architecture.md](architecture.md) §4.7）。有标记的 VM 在其驱动缺席时仍以「驱动不可用」列出。驱动迁到另一个插件、id 随之改变时（市场插件不能使用 `builtin.` 前缀），在 `driver.RenamedDriverIDs` 登记旧 id 到新 id 的映射；标记文件不改写，降级后旧版本仍能识别。CLI 增加 `vm create --driver <id>`，其余 `vm` 子命令按归属自动路由。
+- **VM 引用与根目录**：`driver.VMRef{DriverID, Name}` 的规范键为 `driverID:vmName`；`Router.ListAllVMs` 按完整引用去重，裸名称解析遇到跨驱动同名时返回歧义错误，调用方须显式指定驱动。每个 `guestDrivers` 条目用 `vmRoots` 声明相对 `<DataRoot>` 的斜杠路径，绝对路径、反斜杠与 `..` 均被拒绝；路由遍历所有已声明根（包括停用驱动）以保留「驱动不可用」条目。按 VM 的插件设置也以规范键持久化。
 - **宿主共享服务**（驱动经反向调用复用）：体检报告、提交内存预检、大小核绑核、QMP 截屏与键入、缩略图、Guest Tools 注册、进程退出监视、任务进度、日志通道、托盘菜单。
 - **VM 进程归宿主托管**：驱动不直接派生 QEMU，而是请求宿主代为启动并返回 PID。这样 VM 进程不随驱动进程的 Job Object 被回收（驱动崩溃或重启不误杀 VM），绑核、退出监视与冷重启补偿也只在宿主实现一份。
 - **配置写入**：`reims-ctl set` 铁律约束 reims 管理的 VM；Linux 驱动自管配置文件，同样不允许 UI 拼接原始命令行。
@@ -269,8 +278,10 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | :--- | :--- | :--- |
 | `builtin.bridge.guest-tools` | `internal/guesttools`、`guesttools_flow.go` | 提供传输服务 + `vm.beforeStart`（注入桥接参数与环境变量）+ `vm.afterStart` + `vm.card`；共享文件夹、盘符共享、防休眠逐步拆为功能扩展 |
 | `builtin.input` | `host/ime_hook_windows.go` | 提供输入服务与 `inputFilters`；IME 桥成为其上的功能，停用时卸载钩子线程 |
-| `builtin.install-guide` | `internal/installguide`、`internal/app/install_guide.go` | 提供 `ui.install-guide` 服务 + `vm.afterStop` / `vm.deleted` 观察钩子；在虚拟机窗口悬浮展示安装与恢复引导，停用时立即关闭全部浮层并回退主界面恢复卡片 |
-| `builtin.core`（系统插件） | `driver/reims_adapter.go`、`vmstart.Prepare` 各步骤、`app.go` 冷重启监视 | `guestDrivers` + `themes` + `host.preflight` + 一个按序执行全部启动准备的 `vm.beforeStart`（离线辅助盘 → 恢复模式引导 → 引导语言 → WHPX 降级 → Win10 冷重启）+ `vm.afterStart` / `vm.afterStop`（冷重启监视）；设置 `whpx_fallback`、`win10_cold_reboot` |
+| `builtin.guest.macos` | `internal/macos/guest`、`internal/macos/installguide`、`macosdriver`、`vmstart.Prepare` 各步骤 | 静态 `guestDrivers` + `host.preflight` + 驱动内启动准备与冷重启意图 + 条件提供的 `ui.install-guide` 服务；设置 `install_guide`、`whpx_fallback`、`win10_cold_reboot` |
+| `builtin.core`（系统插件） | `internal/plugin/builtin/core.go` | `themes`：默认主题 |
+
+> 下一步：Guest Tools 的 macOS 客体代理与辅助盘镜像迁入 macOS 插件，传输服务留在宿主；启动准备改由驱动自己执行。见 [guest-plugin-migration.md](guest-plugin-migration.md) 步骤 2。
 
 ### 5.5 与上游补丁队列的边界
 
@@ -279,6 +290,44 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | 引擎内部崩溃与 Hypervisor 层修复（WHPX 兼容、协程、构建锁文件等） | [运行时源码与补丁](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md)（编译期） | 外部插件无法等价替代，修复交由运行时仓库维护 |
 | 窗口内部消息循环拦截（如 SDL 窗口内字符消息） | `patches/`，宿主侧做部分补偿 | 跨进程拦截需 DLL 注入，杀软误报风险高，不做成插件 |
 | 宿主侧绕过、兜底补偿与宿客桥接 | 内置扩展（§5.4） | 运行时缺少对应补丁时平滑降级；依据运行时 `capabilities` 判断 |
+
+### 5.6 插件自有界面
+
+插件需要界面时按以下顺序选择形式，能用前一种就不用后一种：
+
+| 形式 | 适用 | 渲染与信任 |
+| :--- | :--- | :--- |
+| **声明式界面** | 应用与按 VM 设置、VM 卡片信息、工具栏按钮与菜单、状态栏项、通知、确认框、表单对话框、任务进度 | 宿主原生渲染，自动跟随主题、语种、键盘操作与无障碍；只需低、中危权限 |
+| **视图（`views`）与面板（`panels`）** | 自定义可视化、控制台、多步向导、需要自绘交互的页面 | 沙箱 iframe（不透明源），只经插件界面桥（bridge）与宿主通信，能力由权限约束 |
+| **交互主题脚本** | 仅限主题的视觉与交互增强 | 主窗口受信任脚本（`ui:script`）；功能插件不得使用 |
+
+**视图位置**（`views[].location`；面板仍按槽位嵌入，限高）：
+
+| 位置 | 呈现 | 上限 |
+| :--- | :--- | :--- |
+| `sidebar` | 侧栏「扩展」分组中的导航项，点击后在主区域整页打开；导航项的图标、标题、角标与选中态由宿主绘制 | 每插件 2 个；超出部分折叠进「更多」 |
+| `vm.tab` | VM 页内的标签页；以 `when` 限定驱动或能力位（如只对某驱动的 VM 显示控制台） | 每个 VM 页 4 个 |
+| `settings` | 设置中的独立分节，用于放不进 Schema 表单的复杂设置 | 每插件 1 个 |
+| `dialog` | 不常驻；由命令或 bridge 的 `ui.openView` 以模态打开，可返回结果 | 同一时刻 1 个 |
+
+视图字段：`id`、`title`、`icon`（包内单色 SVG，宿主按令牌着色）、`location`、`entry`（包内 HTML）、`order`、`when`、`minWidth`。宿主负责外框：标题、返回、加载与错误占位、重试、尺寸、焦点进出与快捷键。视图惰性加载；同一时刻保持存活的视图有上限，切走的视图超过上限即卸载，插件停用时全部卸载。
+
+**插件界面桥（`bridgeApi` 1.0）**：iframe 与宿主之间的请求/响应与事件消息，宿主只应答来源窗口为该 iframe 的消息，每个方法在 Go 侧按权限二次校验并限流。
+
+| 命名空间 | 方法与事件 | 权限 |
+| :--- | :--- | :--- |
+| 握手 | `hello`：返回 `bridgeApi`、`features`、语种与书写方向、完整契约令牌、视图上下文（位置、所在 VM 的 `VMRef`） | 无 |
+| `ui` | `notify`、`confirm`（宿主原生确认框）、`showForm`（以 Schema 弹出原生表单并返回值）、`setTitle`、`setBadge`、`openView`、`close`（`dialog` 返回结果）、`navigate`（只限宿主路由白名单）、`openExternal`（宿主确认后用系统浏览器打开） | `ui:notify` / `ui:slot` |
+| `vm` | `list`、`get`（通用 VM 模型，不含敏感字段）；事件 `vm.stateChanged` | `vm:read` |
+| `command` | `invoke`：只能调用本插件声明的命令；VM 启停等动作由命令处理方经 `vm:control` 执行 | `ui:slot` |
+| `settings` | 读写本插件的应用级与按 VM 设置 | 无（限本插件） |
+| `storage` | 本插件私有键值存储，位于 `data/<id>/`，有配额 | `fs:plugin_data` |
+| `file` | `pick` / `save` 弹出宿主文件对话框，只返回不透明句柄；按句柄分块读写，不暴露路径 | `fs:pick` |
+| `task` | 开始、更新、结束任务；在宿主任务区显示进度并可取消 | `task:progress` |
+| `net` | `fetch` 经宿主代理发出（iframe 自身 `connect-src 'none'`） | `net:<origin>` |
+| `events` | 订阅主题与语种变化、视图可见性、任务事件 | 无 |
+
+大对象分块传输，单条消息设大小上限。宿主以 `/plugin-ui-kit/<uiApi>/` 提供界面套件（令牌样式表与常用控件样式），主题或语种变化时经 bridge 推送新令牌，插件界面因此与宿主外观一致，不必自带一套设计系统。
 
 ---
 
@@ -305,7 +354,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | `name` / `description` | 多语种本地化文本（内置 `zh-CN` / `en-US` 及任意 BCP-47 扩展键），**无需执行插件代码即可读取** |
 | `l10n` | 可选的包内私有词表目录（如 `"locales"`），存放 `<locale>.json` 供插件自身 UI、iframe 面板与 Sidecar 使用；独立语言包可通过 `pluginOverrides` 在外部补充或覆盖任意第三方插件的清单字段与私有词条 |
 | `publisher` / `license` / `homepage` | 来源与许可，市场审核依据 |
-| `engines` | `reims-go` 版本范围与 `pluginApi` 范围，**下载前预检** |
+| `engines` | `reims-go` 版本范围，以及所依赖契约面的范围：`pluginApi`、`uiApi`（主题与面板样式）、`bridgeApi`（视图与面板）；**下载前与激活前预检**（§6.3） |
 | `platforms` | 如 `windows-x64` |
 | `entry` | Sidecar 可执行文件、脚本文件、面板 HTML 根目录；层级由内容推导，不信任自报 |
 | `contributes` | 各扩展点贡献（§4.2） |
@@ -316,6 +365,24 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | `defaultEnabled` | 安装或首次启动时的默认启用状态；仅内置扩展与随主程序附带的插件可为 `true` |
 | `provenance` | **运行时包必填**：上游仓库与 commit、补丁清单与哈希、源码包文件名 |
 
+### 6.3 契约版本与演进规则
+
+公开契约分三个版本面，各自按 SemVer 演进，插件在 `engines` 中声明依赖范围：
+
+| 版本面 | 范围 |
+| :--- | :--- |
+| `pluginApi` | 清单字段、扩展点、Hook 事件与载荷、权限名、Sidecar JSON-RPC 协议 |
+| `uiApi` | 主题可依赖的界面契约：令牌、部件、状态属性、槽位目录、图层、布局选项、图标名、UI SDK |
+| `bridgeApi` | 视图与面板的消息协议（§5.6） |
+
+- **契约先于生态定全**：扩展点、槽位目录、视图位置与 bridge 方法在第三方插件依赖它们之前一次定全。目前生态只有语言包（只依赖 `pluginApi`），`uiApi` 与 `bridgeApi` 在首个第三方主题或界面插件出现前定稿为 `uiApi` 2.0 与 `bridgeApi` 1.0，定稿前可做不兼容清理。
+- **公开即实现**：每个公开的扩展点、槽位、视图位置、图层与 bridge 方法在发布前都要有宿主实现和契约测试。前端构建检查每个槽位、视图位置与图层都被渲染；Go 测试检查每个扩展点都有消费者。尚未落地的项在清单 Schema 中标 `x-experimental`：`plugin doctor` 警告，不受兼容承诺约束，市场不允许稳定版插件依赖它。
+- **主版本内只增不改**：新增字段一律可选，缺省时保持旧行为；新增枚举值（事件、视图位置、bridge 方法）只投递给声明了相应次版本的插件。改名、删除或改变语义只在主版本发生。
+- **按特性协商，不按版本号猜**：宿主在 Sidecar 握手、bridge 握手与 UI SDK 中下发 `features` 列表（如 `view.sidebar`、`bridge.file.pick`、`layer.overlay`），插件据此降级。
+- **未知字段**：宿主忽略清单中的未知字段并由 `plugin doctor` 警告，插件因此可以使用新字段同时兼容旧宿主；`engines` 下限高于宿主版本时拒绝安装与激活。
+- **命名空间**：`builtin.*` 插件 id、`rg-` 前缀的类名、`data-rg-` 属性与契约令牌归宿主；插件自有 CSS 变量使用 `--x-<插件短名>-` 前缀；命令 id 由宿主自动加上插件 id 前缀。
+- **弃用**：先在至少一个次版本中给出 `plugin doctor` 警告与替代项，下一个主版本再删除；契约文件（`ui-contract.json`、bridge 类型定义）随版本发布，作者可在本地校验。
+
 ---
 
 ## 7. 权限、信任与安全边界
@@ -325,7 +392,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | 等级 | 权限 | 审批 |
 | :--- | :--- | :--- |
 | **低** | `vm:read`（通用模型，不含敏感字段）、`ui:notify`、`task:progress`、`fs:plugin_data`、`log:read` | 启用时展示说明 |
-| **中** | `vm:intent`、`runtime:source`、`net:<origin>`（经宿主代理发出）、`ui:slot`、`input:filter`（声明输入过滤规则） | 首次启用逐项确认 |
+| **中** | `vm:intent`、`runtime:source`、`net:<origin>`（经宿主代理发出）、`ui:slot`、`input:filter`（声明输入过滤规则）、`fs:pick`（经宿主文件对话框读写用户选中的文件） | 首次启用逐项确认 |
 | **高** | `driver:vm`、`runtime:provider`、`process:spawn`、`vm:control`、`qmp:write`、`fs:vm_dir`、`fs:shared`、`host:clipboard`、`ui:script` | 强提示（展示可执行文件或脚本路径、SHA-256、发布者、许可证）并显式勾选；升级新增高危权限时暂停并要求重新批准 |
 | **不存在** | 敏感字段读取、UAC 提权、重启 Windows、直写 `vm.toml` | 插件只能请求宿主发起人工确认流程 |
 
@@ -339,7 +406,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 ### 7.3 UI 与本地接口安全
 
 - 插件资源经 Wails AssetServer 的独立路由提供，路径带每次运行随机生成的令牌，校验目录穿越，附 `X-Content-Type-Options: nosniff` 与 CSP；SVG 一律禁脚本。
-- iframe 面板（后置）：`sandbox="allow-scripts"`、`connect-src 'none'`；bridge 只应答来源窗口为自身 iframe 的消息，所有读取在 Go 侧按 `permissions` 二次校验并限流；主题令牌经 bridge 下发。
+- iframe 视图与面板：`sandbox="allow-scripts"`（不加 `allow-same-origin`、`allow-popups`、`allow-top-navigation`）、`connect-src 'none'`；bridge 只应答来源窗口为自身 iframe 的消息，所有读写在 Go 侧按 `permissions` 二次校验并限流；文件只以句柄交换，网络只经宿主代理；主题令牌经 bridge 下发。
 - 宿主本地 HTTP 接口（如 Guest Tools）拒绝 `Origin: null`、跨站请求与 `Sec-Fetch-Dest: iframe` 请求，防止被沙箱 iframe 或外部网页借道调用。
 
 ---
@@ -392,7 +459,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 | 入口 | 内容 |
 | :--- | :--- |
 | CLI | `reims-go plugin list / search / install <zip\|id> / update [id] / pack <dir> / link <dir> / enable [--approve-high-risk] / disable / remove [--purge] / info / doctor [--json] [dir\|zip\|id] / locale <init\|check> / run <id> <command>`；`vm create --driver <id>` |
-| 应用设置 → 插件 | 提供「已安装 / 插件市场」双视图（市场索引惰性加载）：核心置顶、显示「始终启用」且无开关；其余显示来源与信任标签、权限摘要、安全扫描报告入口、启用开关、故障状态与日志入口；本地包导入前先展示三段式静态安全报告并执行硬门禁拦截 |
+| 应用设置 → 插件 | 提供「已安装 / 插件市场」双视图（市场索引惰性加载）：系统插件（核心）不列出；其余显示来源与信任标签、权限摘要、安全扫描报告入口、启用开关、故障状态与日志入口；本地包导入前先展示三段式静态安全报告并执行硬门禁拦截 |
 | 插件设置页 | 由 `settings` Schema 渲染，复用现有设置控件，标注生效时机 |
 | VM 页面 | 按能力位显隐操作；`vm.toolbar` 菜单项支持 `when` 条件；`vm.card` 展示驱动或插件提供的键值信息 |
 | 创建向导 | 先选驱动，再按驱动 `CreateSchema` 渲染专属表单 |
@@ -420,6 +487,8 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 
 ## 12. 分阶段演进与验收标准
 
+从现有代码走到这里所述的客体驱动形态、并将 macOS 外置为插件的具体路径，见 [guest-plugin-migration.md](guest-plugin-migration.md)。
+
 ```mermaid
 flowchart LR
     P0["Phase 0\n内部抽象\n(不对外)"] --> P1["Phase 1\n插件底座 + L1\n(主题/模板/运行时源/规则 Hook)"]
@@ -436,7 +505,7 @@ flowchart LR
 | **Phase 2** | 运行时种类注册表、`runtime_api` 与 `capabilities`、来源展示 | 第二种运行时与官方运行时并存切换；不兼容组合被拦截并给出提示 |
 | **Phase 3** | JSON-RPC 协议 v1、进程监管、反向 Host API、权限审批、代码 Hook、插件命令、排障采集、轻量 Go SDK | 死循环或崩溃的示例 Sidecar 不影响主窗口与运行中 VM；退出或禁用后无孤儿进程 |
 | **Phase 4** | 独立仓库的官方 Linux 驱动 | 不修改主程序源码，经 GUI 与 CLI 完成 Linux VM 创建、WHPX 启动、绑核、截屏、SSH 与快照；真机验证 |
-| **Phase 5** | 签名体系与市场索引、iframe 面板、交互主题 UI SDK、按需引入 L2 脚本宿主 | 第三方插件经审核上架；iframe 面板无法越权读取或联网；参照 dsh-claude-style 的功能清单逐项确认可由三档主题能力承载或列出缺口 |
+| **Phase 5** | 签名体系与市场索引、`uiApi` 2.0 与 `bridgeApi` 1.0 定稿（§5.1、§5.6、§6.3）、iframe 视图与面板、交互主题 UI SDK、按需引入 L2 脚本宿主 | 契约检查覆盖全部槽位、视图位置、图层与 bridge 方法，无「可声明但不渲染」项；第三方插件经审核上架；iframe 视图无法越权读取、联网或拿到文件路径；参照 dsh-claude-style 的功能清单逐项确认可由三档主题能力承载或列出缺口 |
 
 ---
 

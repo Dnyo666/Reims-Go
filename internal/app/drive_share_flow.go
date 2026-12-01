@@ -179,7 +179,7 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 		return DriveShareSettings{}, err
 	}
 	srv.RegisterVM(validatedDriveConfig(cfg))
-	a.emitLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
+	a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}

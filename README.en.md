@@ -17,6 +17,8 @@
   <a href="https://github.com/Nwflower/Reims-Go/releases"><img src="https://img.shields.io/github/v/release/Nwflower/Reims-Go?label=release&color=3b8cff" alt="release" /></a>
   <a href="https://github.com/Nwflower/Reims-Go/stargazers"><img src="https://img.shields.io/github/stars/Nwflower/Reims-Go?style=flat&label=stars&logo=github&color=ffb86b" alt="GitHub stars" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-ff7a9a" alt="license Apache-2.0" /></a>
+  <a href="https://discord.gg/Tj682rW5rS"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://qm.qq.com/q/TBmRJlVbSo"><img src="https://img.shields.io/badge/QQ%20Group-1136042744-12B7F5?logo=qq&logoColor=white" alt="QQ Group 1136042744" /></a>
   <!-- Go daily list: uncomment after making it; replace %23N with the rank
   <a href="https://github.com/trending/go?since=daily"><img src="https://img.shields.io/badge/Trending-%23N%20Go%20Repo%20of%20the%20Day-00ADD8?logo=go&logoColor=white" alt="GitHub Trending: Go Repo of the Day" /></a>
   -->
@@ -32,7 +34,9 @@
   <a href="https://github.com/Nwflower/Reims-Go/releases"><strong>Download</strong></a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#screenshots">Screenshots</a> ·
-  <a href="./docs/roadmap.md">Roadmap</a>
+  <a href="#plugin-development">Plugins</a> ·
+  <a href="./docs/roadmap.md">Roadmap</a> ·
+  <a href="#organization-and-community">Community</a>
 </p>
 
 <p align="center">
@@ -154,6 +158,37 @@ wails build
 The binary is written to `build\bin\reims-go.exe`.
 
 </details>
+
+## Plugin Development
+
+Reims-Go ships an out-of-process plugin system with zero external runtime dependencies. Browse and install plugins from the built-in **Plugins** page or import a local `.zip` archive; if a third-party plugin breaks startup, launch with `reims-go --safe-mode` to skip all third-party plugins.
+
+- **L1 declarative plugins** (JSON + static assets): UI themes backed by the versioned [UI contract](./frontend/ui-contract.json), language packs (domain JSON + optional `.woff2` fonts), VM templates, runtime sources, input filters and rule hooks.
+- **L3 sidecar plugins** (standalone executables in any language): one isolated process per plugin speaking `Content-Length`-framed JSON-RPC 2.0 over stdin/stdout for custom guest drivers (such as non-macOS VMs), lifecycle hooks, custom commands and diagnostics; Go authors can use the zero-dependency SDK in [`pkg/pluginsdk`](./pkg/pluginsdk).
+- **Declarative UI extensions**: render native plugin settings from `settings` JSON Schema and contribute menu items, cards and status items to declared host slots.
+
+<details>
+<summary>Plugin development CLI</summary>
+
+```powershell
+reims-go plugin link <dir> | Out-Host                                             # Link a local plugin directory for development
+reims-go plugin doctor --contract frontend/ui-contract.json <dir|zip> | Out-Host  # Run static security, manifest and UI contract checks
+reims-go plugin locale init ja-JP --out <dir> | Out-Host                          # Scaffold a language pack
+reims-go plugin locale check <dir> | Out-Host                                     # Validate language pack coverage and syntax
+reims-go plugin pack <dir> | Out-Host                                             # Verify and pack a .zip with SHA256SUMS (optional --sign-key)
+reims-go plugin search | Out-Host                                                 # Browse the official plugin market
+```
+
+</details>
+
+- Full architecture, `plugin.json` manifest reference, permission tiers and protocol spec: [`docs/plugin-architecture.md`](./docs/plugin-architecture.md)
+- Official plugin market index and submissions: [`reims-go/plugins`](https://github.com/reims-go/plugins)
+
+## Organization and Community
+
+- **GitHub Organization**: [`reims-go`](https://github.com/reims-go) — Maintains the official plugin market index ([`reims-go/plugins`](https://github.com/reims-go/plugins)) and ecosystem repositories; the desktop launcher repository lives at [`Nwflower/Reims-Go`](https://github.com/Nwflower/Reims-Go)
+- **Discord**: [Join the Discord server](https://discord.gg/Tj682rW5rS) — Bilingual chat, troubleshooting, hardware compatibility reports, alpha testing and plugin development
+- **QQ Group**: [1136042744](https://qm.qq.com/q/TBmRJlVbSo) — Chinese community chat and feedback
 
 ## License & Notice
 

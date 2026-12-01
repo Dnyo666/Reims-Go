@@ -7,9 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 const (
 	ToolsVolumeName = "REIMSTOOLS"
@@ -27,8 +32,8 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
-	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL=\"http://10.0.2.2:%d\"\nREIMS_HOST_PORT=\"%d\"\nREIMS_TOKEN=\"%s\"\nREIMS_VM=\"%s\"\n",
-		cfg.Port, cfg.Port, cfg.Token, cfg.VMName))
+	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
+		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
 	installBytes := GuestInstallScript()
 	uninstallBytes := GuestUninstallScript()
@@ -37,7 +42,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	files := []installer.HFSFile{
 		{
 			Name: "config",
-			Mode: 0o100644,
+			Mode: 0o100600,
 			Size: int64(len(confBytes)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(confBytes)), nil },
 		},
@@ -206,12 +211,20 @@ previous_desired_drives=""
 mount_drive_readonly() (
     drive="$1"
     target="$2"
+    if [ -z "$REIMS_VM" ]; then
+        printf 'Missing VM name for WebDAV drive mount\n' >&2
+        return 1
+    fi
+    if [ -L "$DRIVE_MOUNT_ROOT" ]; then
+        printf 'Drive mount root is a symbolic link: %s\n' "$DRIVE_MOUNT_ROOT" >&2
+        return 1
+    fi
     if [ -L "$target" ]; then
         printf 'Mount point is a symbolic link: %s\n' "$target" >&2
         return 1
     fi
     mkdir -p "$target" || return 1
-    token_length=${#REIMS_TOKEN}
+    token_length=$(LC_ALL=C printf '%s' "$REIMS_TOKEN" | wc -c | tr -d '[:space:]')
     if [ "$token_length" -eq 0 ] || [ "$token_length" -gt 255 ]; then
         printf 'Invalid WebDAV credential length\n' >&2
         return 1
@@ -220,16 +233,18 @@ mount_drive_readonly() (
 
     # Use the credential descriptor accepted by Apple's WebDAV NetFS helper.
     # Each field has a 32-bit big-endian length: user, password, proxy
-    # user, proxy password, then TLS properties. The descriptor must be seekable.
+    # user, proxy password, then TLS properties. The descriptor must be seekable;
+    # opening fd 3 read-only and writing via fd 4 keeps fd 3 positioned at offset 0.
     auth_file=$(mktemp "$TMP_DIR/drive-auth.XXXXXX") || return 1
     trap 'rm -f "$auth_file"' EXIT
     {
         rm -f "$auth_file" || return 1
-        printf '\000\000\000\005reims' >&3 || return 1
-        printf '\000\000\000%b%s' "\\0$(printf '%03o' "$token_length")" "$REIMS_TOKEN" >&3 || return 1
-        printf '\000\000\000\000\000\000\000\000\000\000\000\000' >&3 || return 1
+        printf '\000\000\000\005reims' >&4 || return 1
+        printf '\000\000\000%b%s' "\\0$(printf '%03o' "$token_length")" "$REIMS_TOKEN" >&4 || return 1
+        printf '\000\000\000\000\000\000\000\000\000\000\000\000' >&4 || return 1
+        exec 4>&-
         exec mount_webdav -a 3 -S -o rdonly -v "Windows $drive" "$dav_url" "$target"
-    } 3<>"$auth_file"
+    } 3<"$auth_file" 4>"$auth_file"
 )
 
 mount_drive() {
@@ -313,7 +328,7 @@ report_status() {
     curl -fsS -m 3 -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":7}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":8}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
@@ -649,7 +664,8 @@ echo "Reims Guest Tools uninstalled. Your ~/ReimsShare files were kept."
 const guestDriveCleanup = `
 drive_mount_type() {
     [ ! -L "$1" ] || return 0
-    mount 2>/dev/null | awk -v target=" on $1 (" '
+    mount 2>/dev/null | REIMS_MOUNT_TARGET=" on $1 (" awk '
+        BEGIN { target = ENVIRON["REIMS_MOUNT_TARGET"] }
         pos = index($0, target) {
             split(substr($0, pos + length(target)), options, /[,)]/)
             print options[1]

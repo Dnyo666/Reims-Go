@@ -87,6 +87,7 @@ type Registry struct {
 	entries      map[string]*pluginEntry
 	services     map[string]serviceRecord // serviceName -> record
 	inUseChecker InUseChecker
+	busyChecker  InUseChecker
 	onChange     []func()
 	logger       func(source, line string)
 	localeFn     func() i18n.Locale
@@ -133,10 +134,20 @@ func (r *Registry) Hooks() *HookBus {
 	return r.hooks
 }
 
-// SetInUseChecker installs the guard that prevents disabling/removing plugins in use.
+// SetInUseChecker installs the guard that prevents removing plugins whose
+// drivers still own VMs. Disabling is guarded by SetBusyChecker instead:
+// a disabled plugin keeps its VMs on disk, shown as driver_unavailable.
 func (r *Registry) SetInUseChecker(fn InUseChecker) {
 	r.mu.Lock()
 	r.inUseChecker = fn
+	r.mu.Unlock()
+}
+
+// SetBusyChecker installs the guard that prevents disabling a plugin while
+// work it owns is live (for guest drivers: a VM that is not stopped).
+func (r *Registry) SetBusyChecker(fn InUseChecker) {
+	r.mu.Lock()
+	r.busyChecker = fn
 	r.mu.Unlock()
 }
 
@@ -262,7 +273,7 @@ func (r *Registry) SetDesired(ctx context.Context, id string, enabled bool) erro
 		if system {
 			return fmt.Errorf("plugin %q is part of Reims-Go core and cannot be disabled", id)
 		}
-		if err := r.checkNotInUse(id); err != nil {
+		if err := r.checkNotBusy(id); err != nil {
 			return err
 		}
 	}
@@ -308,7 +319,28 @@ func (r *Registry) checkNotInUse(id string) error {
 		if reason == "" {
 			reason = "referenced by existing VMs"
 		}
-		return fmt.Errorf("plugin %q is in use and cannot be disabled or removed: %s", id, reason)
+		return fmt.Errorf("plugin %q is in use and cannot be removed: %s", id, reason)
+	}
+	return nil
+}
+
+func (r *Registry) checkNotBusy(id string) error {
+	r.mu.RLock()
+	checker := r.busyChecker
+	r.mu.RUnlock()
+	if checker == nil {
+		return nil
+	}
+	busy, reason, err := checker(id)
+	if err != nil {
+		// Fail-closed like checkNotInUse: an unknown VM state blocks disabling.
+		return fmt.Errorf("cannot verify whether plugin %q has running VMs (treated as running): %w", id, err)
+	}
+	if busy {
+		if reason == "" {
+			reason = "a VM is running"
+		}
+		return fmt.Errorf("plugin %q cannot be disabled while its VMs run; stop them first: %s", id, reason)
 	}
 	return nil
 }
@@ -1024,6 +1056,29 @@ func (r *Registry) DeclaredDriverIDs(pluginID string) []string {
 	return out
 }
 
+// DeclaredVMRoots returns VM root declarations from every registered plugin,
+// including disabled ones, so their VMs remain visible as driver_unavailable.
+func (r *Registry) DeclaredVMRoots() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, e := range r.entries {
+		for _, gd := range e.def.Manifest.Contributes.GuestDrivers {
+			for _, root := range gd.VMRoots {
+				root = strings.TrimSpace(root)
+				key := gd.ID + "\x00" + root
+				if gd.ID == "" || root == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+				out[gd.ID] = append(out[gd.ID], root)
+			}
+		}
+	}
+	return out
+}
+
 func (r *Registry) RegisterCommand(sc *Scope, contrib CommandContribution, handler CommandHandler) {
 	if contrib.ID == "" || handler == nil {
 		return
@@ -1405,6 +1460,20 @@ func (r *Registry) List() []PluginInfo {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// ListVisible is List without system plugins. A system plugin is part of the
+// host itself (always on, nothing to configure), so plugin lists shown to
+// users leave it out; Info still returns it by ID.
+func (r *Registry) ListVisible() []PluginInfo {
+	all := r.List()
+	out := all[:0]
+	for _, p := range all {
+		if !p.System {
+			out = append(out, p)
+		}
+	}
 	return out
 }
 

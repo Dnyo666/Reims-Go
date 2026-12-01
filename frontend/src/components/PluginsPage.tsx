@@ -103,6 +103,7 @@ export const PluginsPage: React.FC<Props> = ({
   const [settingsValues, setSettingsValues] = useState<Record<string, unknown>>({})
   const [logTarget, setLogTarget] = useState<{ id: string; text: string } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<PluginInfo | null>(null)
+  const [disableTarget, setDisableTarget] = useState<PluginInfo | null>(null)
   const [deleteSchemeTarget, setDeleteSchemeTarget] = useState<CustomThemeScheme | null>(null)
 
   // Static risk scan modal state (pre-install .zip preview or installed plugin scan)
@@ -171,7 +172,12 @@ export const PluginsPage: React.FC<Props> = ({
 
   useEffect(() => { if (activeTab === 'market') setMarketOpened(true) }, [activeTab])
 
-  const togglePlugin = async (p: PluginInfo, enable: boolean) => {
+  const togglePlugin = async (p: PluginInfo, enable: boolean, confirmed = false) => {
+    // Disabling a plugin that still owns VMs leaves them "driver unavailable": say so first.
+    if (!enable && p.in_use && !confirmed) {
+      setDisableTarget(p)
+      return
+    }
     if (enable && p.needs_approval) {
       setApproveChecked(false)
       setApproveReport(null)
@@ -365,11 +371,8 @@ export const PluginsPage: React.FC<Props> = ({
     return name.includes(q) || desc.includes(q) || p.id.toLowerCase().includes(q)
   }
 
-  // The always-on core goes first; the optional builtins keep backend order.
-  const builtins = useMemo(
-    () => plugins.filter((p) => p.source === 'builtin').sort((a, b) => Number(!!b.system) - Number(!!a.system)),
-    [plugins],
-  )
+  // System plugins are part of the host and never listed; builtins keep backend order.
+  const builtins = useMemo(() => plugins.filter((p) => p.source === 'builtin'), [plugins])
   const external = useMemo(() => plugins.filter((p) => p.source !== 'builtin'), [plugins])
   const filteredBuiltins = useMemo(() => builtins.filter(matchesFilter), [builtins, q, locale])
   const filteredExternal = useMemo(() => external.filter(matchesFilter), [external, q, locale])
@@ -472,7 +475,7 @@ export const PluginsPage: React.FC<Props> = ({
           ) : (
             <Switch
               label={locText(p.name, locale, p.id)}
-              disabled={busyID === p.id || (p.enabled && p.in_use) || (!!safeMode && !isBuiltin)}
+              disabled={busyID === p.id || (!!safeMode && !isBuiltin)}
               checked={p.enabled}
               onChange={(checked) => void togglePlugin(p, checked)}
             />
@@ -918,6 +921,35 @@ export const PluginsPage: React.FC<Props> = ({
           <div className="dialog-foot">
             <span />
             <Button variant="primary" onClick={() => setSettingsTarget(null)}>{tr('pluginDone')}</Button>
+          </div>
+        </Modal>
+      )}
+
+      {disableTarget && (
+        <Modal
+          title={tr('pluginDisableInUseTitle')}
+          subtitle={locText(disableTarget.name, locale, disableTarget.id)}
+          closeLabel={tr('close')}
+          onClose={() => setDisableTarget(null)}
+        >
+          <div style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-13)', color: 'var(--text-2)' }}>
+            {tr('pluginDisableInUseBody')}
+          </div>
+          <div className="dialog-foot">
+            <span />
+            <span className="hstack">
+              <Button variant="ghost" onClick={() => setDisableTarget(null)}>{tr('cancel')}</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const target = disableTarget
+                  setDisableTarget(null)
+                  void togglePlugin(target, false, true)
+                }}
+              >
+                {tr('pluginDisable')}
+              </Button>
+            </span>
           </div>
         </Modal>
       )}

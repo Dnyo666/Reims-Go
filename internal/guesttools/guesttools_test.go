@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 type memClipboard struct {
@@ -280,12 +280,13 @@ func TestUnregisterVMReleasesVMState(t *testing.T) {
 	srv := NewServer(&memClipboard{})
 	cfg := VMConfig{VMName: "deleted-vm", Token: strings.Repeat("a", 64), SharedDir: t.TempDir()}
 	srv.RegisterVM(cfg)
-	if _, err := srv.getOrCreateDAVHandler(cfg.VMName, cfg.SharedDir); err != nil {
+	key := vmRegistryKey("", cfg.VMName)
+	if _, err := srv.getOrCreateDAVHandler(key, cfg.VMName, cfg.SharedDir); err != nil {
 		t.Fatal(err)
 	}
 	srv.mu.Lock()
-	srv.davHandlers[cfg.VMName+"/drives/C"] = srv.davHandlers[cfg.VMName]
-	srv.davRoots[cfg.VMName+"/drives/C"] = `C:\`
+	srv.davHandlers[key+"/drives/C"] = srv.davHandlers[key]
+	srv.davRoots[key+"/drives/C"] = `C:\`
 	srv.mu.Unlock()
 
 	srv.UnregisterVM(cfg.VMName)
@@ -529,7 +530,7 @@ func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {
 
 	// Test POST /v1/host-text callback.
 	hostTextCh := make(chan string, 1)
-	srv.SetHostTextHandler(func(vmName, text string) {
+	srv.SetHostTextHandler(func(_, vmName, text string) {
 		hostTextCh <- vmName + ":" + text
 	})
 	req, _ := http.NewRequest("POST", base+"/v1/host-text", strings.NewReader("语音输入测试"))

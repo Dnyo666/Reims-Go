@@ -17,6 +17,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/fetch"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -79,23 +80,47 @@ type Installed struct {
 	Dir      string   `json:"dir"`
 	Active   bool     `json:"active"`
 	Manifest Manifest `json:"manifest"`
+	Spec     KindSpec `json:"-"`
 }
 
-func (r Installed) ReimsCtlPath() string {
-	name := "reims-ctl"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+func specForKind(kind string) KindSpec {
+	spec, _ := NewKindRegistry().Get(kind)
+	if spec.Kind == "" {
+		spec.Kind = kind
 	}
-	return filepath.Join(r.Dir, "bin", name)
+	return spec
 }
 
-func (r Installed) ReimsUtilPath() string {
-	name := "reims-util"
-	if runtime.GOOS == "windows" {
+func executablePath(dir, subdir, name string) string {
+	if name == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
 		name += ".exe"
 	}
-	return filepath.Join(r.Dir, "bin", name)
+	return filepath.Join(dir, subdir, name)
 }
+
+func (r Installed) runtimeSpec() KindSpec {
+	if r.Spec.Kind != "" || r.Spec.ControlExecutable != "" {
+		return r.Spec
+	}
+	kind := r.Kind
+	if kind == "" {
+		kind = r.Manifest.EffectiveKind()
+	}
+	return specForKind(kind)
+}
+func (r Installed) ControlPath() string {
+	return executablePath(r.Dir, "bin", r.runtimeSpec().ControlExecutable)
+}
+func (r Installed) UtilityPath() string {
+	return executablePath(r.Dir, "bin", r.runtimeSpec().UtilityExecutable)
+}
+
+// ReimsCtlPath and ReimsUtilPath are compatibility wrappers for the built-in driver.
+func (r Installed) ReimsCtlPath() string  { return r.ControlPath() }
+func (r Installed) ReimsUtilPath() string { return r.UtilityPath() }
 
 func (r Installed) QemuPath() string {
 	name := "qemu-system-x86_64"
@@ -140,8 +165,9 @@ func List(cfg *config.Config) ([]Installed, error) {
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      dir,
-				Active:   kind == DefaultKind && commit == cfg.ActiveRuntime,
+				Active:   specForKind(kind).Builtin && commit == cfg.ActiveRuntime,
 				Manifest: m,
+				Spec:     specForKind(kind),
 			})
 			continue
 		}
@@ -172,8 +198,9 @@ func List(cfg *config.Config) ([]Installed, error) {
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      subDir,
-				Active:   (kind == DefaultKind && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime,
+				Active:   (specForKind(kind).Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime,
 				Manifest: m,
+				Spec:     specForKind(kind),
 			})
 		}
 	}
@@ -211,7 +238,7 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	for i := range list {
 		item := list[i]
 		if item.Commit == want || (item.Kind+"/"+item.Commit) == want {
-			if match == nil || item.Kind == DefaultKind {
+			if match == nil || item.Spec.Builtin {
 				cp := item
 				match = &cp
 			}
@@ -273,11 +300,14 @@ func BuildChildEnv(cfg *config.Config, rt Installed) []string {
 		"XDG_CONFIG_HOME": cfg.XDGConfigDir(),
 		"XDG_DATA_HOME":   cfg.XDGDataDir(),
 		"XDG_CACHE_HOME":  cfg.XDGCacheDir(),
-		"REIMS_CTL_QEMU":  rt.QemuPath(),
 		"TEMP":            tmpDir,
 		"TMP":             tmpDir,
 		"TMPDIR":          tmpDir,
 	}
+	if envName := rt.runtimeSpec().ControlQemuEnv; envName != "" {
+		overrides[envName] = rt.QemuPath()
+	}
+	host.ConfigureVulkanDrivers()
 	env := os.Environ()
 	out := make([]string, 0, len(env)+len(overrides))
 	seenPath := false
@@ -371,13 +401,14 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	if !isSafeRuntimeSegment(m.Commit) {
 		return nil, fmt.Errorf("invalid runtime commit %q in manifest.json", m.Commit)
 	}
-	if kind != DefaultKind || m.Origin == "third-party" {
+	spec := specForKind(kind)
+	if !spec.Builtin || m.Origin == "third-party" {
 		if err := ValidateThirdPartyProvenance(m); err != nil {
 			return nil, err
 		}
 	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
-	if kind != DefaultKind {
+	if !spec.Builtin {
 		kindDir := filepath.Join(cfg.RuntimesDir(), kind)
 		if err := os.MkdirAll(kindDir, 0o755); err != nil {
 			return nil, err
@@ -392,8 +423,9 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		Kind:     kind,
 		Commit:   m.Commit,
 		Dir:      finalDir,
-		Active:   kind == DefaultKind,
+		Active:   spec.Builtin,
 		Manifest: m,
+		Spec:     spec,
 	}, nil
 }
 
@@ -421,8 +453,17 @@ func readManifest(path string) (Manifest, error) {
 	}
 	// Strip UTF-8 BOM if written by Windows PowerShell Set-Content -Encoding utf8.
 	raw = []byte(strings.TrimPrefix(string(raw), "\uFEFF"))
-	err = json.Unmarshal(raw, &m)
-	return m, err
+	if err = json.Unmarshal(raw, &m); err != nil {
+		return m, err
+	}
+	var keys map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &keys); err != nil {
+		return m, err
+	}
+	if _, declared := keys["capabilities"]; !declared {
+		m.Capabilities = legacyCapabilities(m)
+	}
+	return m, nil
 }
 
 func findBundleRoot(dir string) (string, error) {

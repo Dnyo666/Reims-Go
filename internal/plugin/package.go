@@ -101,8 +101,8 @@ func NewPluginsLayout(dataRoot string) PluginsLayout {
 	return PluginsLayout{Root: filepath.Join(dataRoot, "plugins")}
 }
 
-func (l PluginsLayout) StatePath() string      { return filepath.Join(l.Root, StateFileName) }
-func (l PluginsLayout) PkgsDir() string        { return filepath.Join(l.Root, "pkgs") }
+func (l PluginsLayout) StatePath() string { return filepath.Join(l.Root, StateFileName) }
+func (l PluginsLayout) PkgsDir() string   { return filepath.Join(l.Root, "pkgs") }
 func (l PluginsLayout) PkgDir(id, ver string) string {
 	return filepath.Join(l.Root, "pkgs", id, ver)
 }
@@ -195,6 +195,15 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		}
 		if len(m.Contributes.Runtimes) > 0 && !permSet["runtime:provider"] {
 			return errors.New("plugin declaring runtimes must request permission \"runtime:provider\"")
+		}
+	}
+	for _, d := range m.Contributes.GuestDrivers {
+		for _, root := range d.VMRoots {
+			root = strings.TrimSpace(root)
+			clean := path.Clean(root)
+			if root == "" || strings.Contains(root, `\`) || path.IsAbs(root) || filepath.IsAbs(root) || filepath.VolumeName(root) != "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+				return fmt.Errorf("guest driver %q has invalid VM root %q: must be a relative path inside DataRoot", d.ID, root)
+			}
 		}
 	}
 	for _, panel := range m.Contributes.Panels {

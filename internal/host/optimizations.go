@@ -87,18 +87,8 @@ func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
 	}
 }
 
-// EvaluateOptimizations combines host capability probes with the active
-// runtime's patch list so the UI can show accurate, self-explanatory guidance
-// for every optimization toggle without guessing.
-func EvaluateOptimizations(rep Report, runtimePatches []string) []Optimization {
-	hasPatch := func(substr string) bool {
-		for _, p := range runtimePatches {
-			if strings.Contains(strings.ToLower(p), strings.ToLower(substr)) {
-				return true
-			}
-		}
-		return false
-	}
+// EvaluateCoreOptimizations evaluates driver-independent host capabilities.
+func EvaluateCoreOptimizations(rep Report) []Optimization {
 
 	var out []Optimization
 
@@ -121,76 +111,6 @@ func EvaluateOptimizations(rep Report, runtimePatches []string) []Optimization {
 	} else {
 		out = append(out, Optimization{
 			ID:        "pcore_pin",
-			Status:    "unavailable",
-			Supported: false,
-		})
-	}
-
-	// 2. WHPX kernel-irqchip (APIC emulation in Hyper-V)
-	switch {
-	case rep.WHPX != WHPXReady || !rep.WHPXCaps.KernelIrqchipAvailable:
-		out = append(out, Optimization{
-			ID:        "kernel_irqchip",
-			Status:    "unavailable",
-			Supported: false,
-		})
-	case !rep.NeedsColdRebootWorkaround:
-		// Windows 11 / Server 2022+: QEMU enables kernel-irqchip by default,
-		// unless NestedVirtualization property probe fails (e.g. hr=0x80370302)
-		// on an unpatched runtime.
-		if rep.WHPXCaps.NestedVirtProperty {
-			out = append(out, Optimization{
-				ID:          "kernel_irqchip",
-				Status:      "recommended",
-				Supported:   true,
-				Recommended: true,
-			})
-		} else if hasPatch("nested-virt-nonfatal") {
-			out = append(out, Optimization{
-				ID:          "kernel_irqchip",
-				Status:      "recommended",
-				Supported:   true,
-				Recommended: true,
-				Detail:      "win11-nested-virt-nonfatal",
-			})
-		} else {
-			out = append(out, Optimization{
-				ID:        "kernel_irqchip",
-				Status:    "unavailable",
-				Supported: false,
-				Detail:    rep.WHPXCaps.NestedVirtProbeError,
-			})
-		}
-	default:
-		// Windows 10: requires startup-ipis patch in runtime for multi-core boot.
-		if hasPatch("startup-ipis") {
-			out = append(out, Optimization{
-				ID:        "kernel_irqchip",
-				Status:    "experimental",
-				Supported: true,
-				Detail:    "win10-startup-ipis",
-			})
-		} else {
-			out = append(out, Optimization{
-				ID:        "kernel_irqchip",
-				Status:    "unavailable",
-				Supported: false,
-				Detail:    "win10-needs-patch",
-			})
-		}
-	}
-
-	// 3. Win10 cold-reboot compensation
-	if rep.NeedsColdRebootWorkaround {
-		out = append(out, Optimization{
-			ID:          "cold_reboot",
-			Status:      "auto",
-			Supported:   true,
-			Recommended: true,
-		})
-	} else {
-		out = append(out, Optimization{
-			ID:        "cold_reboot",
 			Status:    "unavailable",
 			Supported: false,
 		})

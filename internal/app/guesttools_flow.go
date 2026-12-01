@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -34,6 +35,20 @@ func (a *App) guestToolsImagePath(name string) string {
 	return filepath.Join(cacheDir, "reims-go", "guest-tools", name+"-tools.img")
 }
 
+// buildGuestToolsImage runs in the macOS driver after all start hooks pass.
+func (a *App) buildGuestToolsImage(vmName, vmDir string) error {
+	_, port, _, err := a.startGuestToolsServer()
+	if err != nil {
+		return err
+	}
+	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
+	if err != nil {
+		return err
+	}
+	cfg = validatedDriveConfig(cfg)
+	return guesttools.BuildToolsDiskImage(a.guestToolsImagePath(vmName), cfg)
+}
+
 // startGuestToolsServer starts the shared localhost HTTP bridge once. Only the
 // Guest Tools plugin and the no-plugin-manager fallback may call it; created
 // reports whether this call made a new server.
@@ -46,14 +61,14 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		} else {
 			srv = guesttools.NewServer(nil)
 		}
-		srv.SetHostTextHandler(func(vmName, text string) {
+		srv.SetHostTextHandler(func(vmKey, vmName, text string) {
 			a.mu.Lock()
 			mgr := a.pluginMgr
 			a.mu.Unlock()
 			if mgr != nil && !mgr.Registry().IsActive(builtin.IDInput) {
 				return
 			}
-			a.injectRemoteText(vmName, "", text)
+			a.injectRemoteTextRef(vmKey, vmName, "", text)
 		})
 		a.guestTools = srv
 		created = true
@@ -199,13 +214,13 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail) 
 	}
 	srv, port, err := a.ensureGuestToolsBridge()
 	if err != nil {
-		a.emitLog(name, "Warning: could not start Guest Tools bridge: "+err.Error())
+		a.emitVMLog(name, "Warning: could not start Guest Tools bridge: "+err.Error())
 		return
 	}
 	sharedDir := a.vmSharedDir(name)
 	cfg, err = guesttools.LoadOrCreateVMConfig(cur.Directory, name, sharedDir, port)
 	if err != nil {
-		a.emitLog(name, "Warning: could not load Guest Tools config: "+err.Error())
+		a.emitVMLog(name, "Warning: could not load Guest Tools config: "+err.Error())
 		return
 	}
 	merged := reims.StripGuestToolsNetworkArgs(cur.ExtraArgs)
@@ -251,7 +266,7 @@ func (a *App) AttachGuestTools(name string) error {
 	if err != nil {
 		return err
 	}
-	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
+	d, release, err := startprep.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return err
 	}
@@ -275,7 +290,7 @@ func (a *App) AttachGuestTools(name string) error {
 		return fmt.Errorf("build REIMSTOOLS disk: %w", err)
 	}
 	merged := reims.MergeGuestToolsArgs(d.ExtraArgs, imgPath)
-	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
+	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	ctx := context.Background()
 	if merged != d.ExtraArgs {
 		if err := c.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &merged}, w, w); err != nil {
@@ -284,14 +299,14 @@ func (a *App) AttachGuestTools(name string) error {
 	}
 	if a.isVMRunning(ctx, c, name, d) {
 		a.mu.Lock()
-		a.pendingChanges[name] = append(a.pendingChanges[name], PendingChange{
+		a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
 			Field: "guest_tools",
 			From:  "detached",
 			To:    "attached",
 		})
 		a.mu.Unlock()
 	}
-	a.emitLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached on 127.0.0.1:%d; shared folder: %s", port, sharedDir))
+	a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached on 127.0.0.1:%d; shared folder: %s", port, sharedDir))
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}
@@ -305,21 +320,21 @@ func (a *App) DetachGuestTools(name string) error {
 	if err != nil {
 		return err
 	}
-	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
+	d, release, err := startprep.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return err
 	}
 	defer release()
 	stripped := reims.StripGuestToolsArgs(d.ExtraArgs)
 	ctx := context.Background()
-	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
+	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	if stripped != d.ExtraArgs {
 		if err := c.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &stripped}, w, w); err != nil {
 			return err
 		}
 		if a.isVMRunning(ctx, c, name, d) {
 			a.mu.Lock()
-			a.pendingChanges[name] = append(a.pendingChanges[name], PendingChange{
+			a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
 				Field: "guest_tools",
 				From:  "attached",
 				To:    "ejected",
@@ -327,7 +342,7 @@ func (a *App) DetachGuestTools(name string) error {
 			a.mu.Unlock()
 		}
 	}
-	a.emitLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
+	a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}
@@ -368,7 +383,7 @@ func (a *App) SetGuestPreventSleep(name string, enabled bool) error {
 	}
 	srv.RegisterVM(validatedDriveConfig(cfg))
 	srv.SetPreventSleep(name, enabled)
-	a.emitLog(name, fmt.Sprintf("Guest Tools prevent-sleep guard set to %v", enabled))
+	a.emitVMLog(name, fmt.Sprintf("Guest Tools prevent-sleep guard set to %v", enabled))
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}
@@ -454,6 +469,6 @@ func (a *App) deliverHostFile(name, picked string) (string, error) {
 		_ = os.Remove(tmpName)
 		return "", err
 	}
-	a.emitLog(name, fmt.Sprintf("Delivered %s to shared folder (%s)", base, sharedDir))
+	a.emitVMLog(name, fmt.Sprintf("Delivered %s to shared folder (%s)", base, sharedDir))
 	return base, nil
 }

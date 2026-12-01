@@ -6,11 +6,27 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
+
+// prepareManagedVMNetwork 由所属驱动在持有虚拟机操作锁时调用。
+func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) error {
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	d, err := c.Show(ctx, name)
+	if err != nil {
+		return err
+	}
+	if resume {
+		return a.restoreVMNetworkChannels(c, d)
+	}
+	return a.prepareVMNetwork(c, d)
+}
 
 func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs ...string) error {
 	if packetbridge.Available() == nil {

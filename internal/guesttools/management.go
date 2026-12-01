@@ -189,9 +189,10 @@ func stripManagementRoutes(frame []byte) {
 
 // EnsureManagementNetwork 在界面进程重启后复用已保存端口，QEMU 自动重新连接。
 func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
+	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing := s.management[cfg.VMName]; existing != nil {
+	if existing := s.management[key]; existing != nil {
 		cfg.ManagementOutPort = existing.out.Addr().(*net.TCPAddr).Port
 		cfg.ManagementInPort = existing.in.Addr().(*net.TCPAddr).Port
 		return cfg, nil
@@ -203,16 +204,17 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	if s.management == nil {
 		s.management = map[string]*managementRelay{}
 	}
-	s.management[cfg.VMName] = relay
+	s.management[key] = relay
 	cfg.ManagementOutPort = relay.out.Addr().(*net.TCPAddr).Port
 	cfg.ManagementInPort = relay.in.Addr().(*net.TCPAddr).Port
 	return cfg, nil
 }
 
 func (s *Server) StopManagementNetwork(vmName string) {
+	key := normalizeVMRegistryKey(vmName)
 	s.mu.Lock()
-	relay := s.management[vmName]
-	delete(s.management, vmName)
+	relay := s.management[key]
+	delete(s.management, key)
 	s.mu.Unlock()
 	if relay != nil {
 		relay.close()

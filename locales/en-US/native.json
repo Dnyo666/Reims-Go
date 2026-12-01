@@ -85,6 +85,7 @@
   "window.close.description": "Shut down asks macOS to shut down. Suspend saves the session.",
   "window.close.description_no_suspend": "The current runtime does not support suspend. Shut down asks macOS to shut down.",
   "window.close.suspend": "Suspend",
+  "doctor.gpu.probe_failed": "Vulkan probe failed ({detail}). Run vulkaninfo --summary to check the driver.",
   "doctor.title": "Reims-Go Host Environment Check",
   "doctor.os": "Operating System",
   "doctor.cpu": "CPU & Core Topology",
@@ -284,6 +285,7 @@
     ]
   },
   "err.runtime_not_installed": "no active portable runtime found; run `reims-go runtime install <archive>` first",
+  "err.macos.disabled": "macOS VM Support is disabled; enable it on the Plugins page first",
   "err.vm_not_running": "VM {name} is not running",
   "err.fullscreen_vmware_svga": "Press Ctrl+Alt+F in the QEMU window for {name} to toggle full screen",
   "err.vm_window_not_found": "Couldn’t find the display window for {name}",
@@ -1114,9 +1116,16 @@
     ]
   },
   "err.dataroot.busy_vms": "Stop all running virtual machines before switching the data folder",
+  "err.quit.stop_failed": "Could not shut down “{name}”. Quit canceled.",
+  "err.quit.timeout": "Shutdown timed out for “{name}”. Quit canceled.",
   "err.dataroot.busy_tasks": "Wait for active download or creation tasks to finish before switching the data folder",
   "font.script.zh_hant": "Traditional Chinese (繁體中文)",
   "font.script.zh_hans": "Simplified Chinese (简体中文)",
   "font.script.ja": "Japanese (日本語)",
-  "font.script.ko": "Korean (한국어)"
+  "font.script.ko": "Korean (한국어)",
+  "err.dataroot.newer": "The data folder {dir} was written by a newer Reims-Go (data version v{version}; this build supports up to v{known}). It was opened read-only and nothing was changed. Install the newer version or choose another data folder",
+  "err.dataroot.damaged": "The data version record in {dir} is damaged. The folder was opened read-only and nothing was changed. If it comes from this or an older version, you can repair the record in the app",
+  "err.dataroot.locked": "Another Reims-Go process is upgrading the data folder {dir}. Try again once it finishes",
+  "err.dataroot.migration_failed": "Upgrading the data folder {dir} failed, so nothing more is written to it. Try again or choose another data folder",
+  "err.dataroot.needs_setup": "Choose a data folder in first-run setup first"
 }

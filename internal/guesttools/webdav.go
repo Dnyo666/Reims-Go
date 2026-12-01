@@ -122,7 +122,7 @@ func (s *Server) handleWebDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	handler, err := s.getOrCreateDAVHandler(vm.name, vm.sharedDir)
+	handler, err := s.getOrCreateDAVHandler(vm.key, vm.name, vm.sharedDir)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -163,7 +163,7 @@ func (s *Server) handleDriveWebDAV(w http.ResponseWriter, r *http.Request, vm *r
 		http.Error(w, "drive not shared", http.StatusForbidden)
 		return
 	}
-	handler, err := s.getOrCreateDriveDAVHandler(vm.name, drive, root)
+	handler, err := s.getOrCreateDriveDAVHandler(vm.key, vm.name, drive, root)
 	if err != nil {
 		http.Error(w, "drive unavailable", http.StatusNotFound)
 		return
@@ -171,8 +171,8 @@ func (s *Server) handleDriveWebDAV(w http.ResponseWriter, r *http.Request, vm *r
 	handler.ServeHTTP(w, r)
 }
 
-func (s *Server) getOrCreateDriveDAVHandler(vmName, drive, root string) (*webdav.Handler, error) {
-	key := vmName + "/drives/" + drive
+func (s *Server) getOrCreateDriveDAVHandler(vmKey, vmName, drive, root string) (*webdav.Handler, error) {
+	key := vmKey + "/drives/" + drive
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur := s.davHandlers[key]; cur != nil && s.davRoots[key] == root {
@@ -192,10 +192,10 @@ func (s *Server) getOrCreateDriveDAVHandler(vmName, drive, root string) (*webdav
 	return h, nil
 }
 
-func (s *Server) getOrCreateDAVHandler(vmName, sharedDir string) (*webdav.Handler, error) {
+func (s *Server) getOrCreateDAVHandler(vmKey, vmName, sharedDir string) (*webdav.Handler, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur := s.davHandlers[vmName]; cur != nil && s.davRoots[vmName] == sharedDir {
+	if cur := s.davHandlers[vmKey]; cur != nil && s.davRoots[vmKey] == sharedDir {
 		return cur, nil
 	}
 	fsys, err := newSafeWebDAVFS(sharedDir)
@@ -207,7 +207,7 @@ func (s *Server) getOrCreateDAVHandler(vmName, sharedDir string) (*webdav.Handle
 		FileSystem: fsys,
 		LockSystem: webdav.NewMemLS(),
 	}
-	s.davHandlers[vmName] = h
-	s.davRoots[vmName] = sharedDir
+	s.davHandlers[vmKey] = h
+	s.davRoots[vmKey] = sharedDir
 	return h, nil
 }

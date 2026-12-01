@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
@@ -54,7 +54,7 @@ func (a *App) networkRunningVMs(ctx context.Context, c networkControlClient) ([]
 		if err != nil {
 			return nil, networkmsg.Error("vm_network_check", err, "name", item.Name)
 		}
-		if networkVMRunning(item, detail, transitions[item.Name]) {
+		if networkVMRunning(item, detail, transitions[vmKey(item.Name)]) {
 			running = append(running, item.Name)
 		}
 	}
