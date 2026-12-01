@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -100,10 +101,17 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	defer end()
 
 	var extraEnv []string
+	var newRegistration *guesttools.Server
+	var newRegGen uint64
+	var epoch uint64
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
-		if active, rerr := rt.ResolveActive(&cfgCopy); rerr == nil && active != nil && active.Manifest.HasCapability("win32-unicode-input") {
-			extraEnv = append(extraEnv, a.inputBridgeEnv(ref.Name, vm.Directory, a.vmDeleteEpoch(ref.Name))...)
+		epoch = a.vmDeleteEpoch(ref.Name)
+		active, rerr := rt.ResolveActive(&cfgCopy)
+		unicodeInput := rerr == nil && active != nil && active.Manifest.HasCapability("win32-unicode-input")
+		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput)
+		if len(extraEnv) > 0 {
+			a.syncKeymapRules()
 		}
 	}
 
@@ -111,6 +119,13 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	result, err := svc.Resume(ctx, ref, extraEnv, w, w)
 	if err != nil {
+		if newRegistration != nil && newRegGen > 0 {
+			unlock := a.lockGuestToolsVM(ref.Name)
+			if a.vmDeleteEpoch(ref.Name) == epoch {
+				newRegistration.UnregisterVMIfGen(key, newRegGen)
+			}
+			unlock()
+		}
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Resume error: "+err.Error())
 		return err
 	}
@@ -127,6 +142,64 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Resumed %s in %.1fs", ref.Name, time.Since(startAt).Seconds()))
 	return nil
+}
+
+func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeInput bool) ([]string, *guesttools.Server, uint64) {
+	ref := vm.Ref()
+	unlock := a.lockGuestToolsVM(ref.Name)
+	defer unlock()
+	if a.vmDeleteEpoch(ref.Name) != epoch {
+		return nil, nil, 0
+	}
+	cfg, configured, err := guesttools.ReadVMConfigStrict(vm.Directory)
+	if err != nil {
+		a.emitLog(ref.Name, "Warning: could not load Guest Tools config: "+err.Error())
+		return nil, nil, 0
+	}
+	if !configured {
+		return nil, nil, 0
+	}
+	if err := requireGuestToolsVM(vm.Directory); err != nil {
+		a.emitLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
+		return nil, nil, 0
+	}
+	srv, port, err := a.ensureGuestToolsBridge()
+	if err != nil {
+		return nil, nil, 0
+	}
+	existing := srv.HasVM(ref.Key())
+	oldName := cfg.VMName
+	cfg.VMName = ref.Name
+	oldDir := cfg.SharedDir
+	if unicodeInput || cfg.SharedDir == "" {
+		cfg.SharedDir = a.vmSharedDir(ref.Name)
+	}
+	if cfg.Port != port || (unicodeInput && (oldName != cfg.VMName || oldDir != cfg.SharedDir)) {
+		cfg.Port = port
+		if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
+			a.emitLog(ref.Name, "Warning: could not save Guest Tools config: "+err.Error())
+			return nil, nil, 0
+		}
+	}
+	if err := a.registerGuestToolsConfig(srv, vm.Directory, cfg); err != nil {
+		a.emitLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
+		return nil, nil, 0
+	}
+
+	var newRegistration *guesttools.Server
+	var newRegGen uint64
+	if !existing {
+		newRegistration = srv
+		newRegGen = srv.RegistrationGen(ref.Key())
+	}
+	if !unicodeInput {
+		return nil, newRegistration, newRegGen
+	}
+	srv.SetKeymapCarrier(ref.Name, false)
+	return []string{
+		fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
+		"REIMS_GO_INPUT_TOKEN=" + cfg.Token,
+	}, newRegistration, newRegGen
 }
 
 // DiscardSuspend deletes a stopped VM's saved execution state.

@@ -3,6 +3,7 @@
 package guesttools
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
@@ -58,7 +59,17 @@ const (
 	maxDIBBytes   = 128 << 20
 )
 
-type OSClipboard struct{}
+type OSClipboard struct {
+	cache clipboardCache
+}
+
+type clipboardCache struct {
+	mu       sync.Mutex
+	valid    bool
+	seq      uint32
+	hasImage bool
+	payload  ClipPayload
+}
 
 type clipboardWindowMessage struct {
 	hwnd     uintptr
@@ -158,7 +169,7 @@ func registerPNGFormat() (uintptr, error) {
 	return pngFormatID, pngFormatErr
 }
 
-func (OSClipboard) SequenceNumber() uint32 {
+func (*OSClipboard) SequenceNumber() uint32 {
 	r, _, _ := procGetClipboardSequenceNumber.Call()
 	return uint32(r)
 }
@@ -171,22 +182,25 @@ func unlockClipboardMem(h uintptr) error {
 	return nil
 }
 
-func readClipboardImageLocked(format uintptr, maxBytes int) ([]byte, error) {
+func readClipboardImageLocked(format uintptr, maxBytes int) ([]byte, bool, error) {
 	h, _, _ := procGetClipboardData.Call(format)
 	if h == 0 {
-		return nil, nil
+		return nil, true, nil
 	}
 	size, _, _ := procGlobalSize.Call(h)
-	if size == 0 || size > uintptr(maxBytes) {
-		return nil, nil
+	if size == 0 {
+		return nil, true, nil
+	}
+	if size > uintptr(maxBytes) {
+		return nil, false, nil
 	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
-		return nil, nil
+		return nil, true, nil
 	}
 	buf := make([]byte, int(size))
 	procRtlMoveMem.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, size)
-	return buf, unlockClipboardMem(h)
+	return buf, false, unlockClipboardMem(h)
 }
 
 func readUnicodeTextLocked() ([]uint16, error) {
@@ -217,7 +231,7 @@ func decodeClipboardText(words []uint16) string {
 }
 
 // ReadText reads UTF-8 text from the Windows clipboard, normalizing CRLF to LF.
-func (OSClipboard) ReadText() (string, error) {
+func (*OSClipboard) ReadText() (string, error) {
 	var words []uint16
 	err := onClipboardThread(func(hwnd uintptr) error {
 		return withOpenClipboard(hwnd, func() error {
@@ -236,17 +250,18 @@ func (OSClipboard) ReadText() (string, error) {
 }
 
 type clipboardSnapshot struct {
-	text []uint16
-	png  []byte
-	dib  []byte
-	kind ClipKind
+	text            []uint16
+	png             []byte
+	dib             []byte
+	kind            ClipKind
+	imageReadFailed bool
 }
 
 func (snap clipboardSnapshot) payload() ClipPayload {
 	if snap.kind == ClipText && len(snap.text) > 0 && snap.text[0] != 0 {
 		return ClipPayload{Kind: ClipText, Data: []byte(decodeClipboardText(snap.text))}
 	}
-	if data, ok := TrimPNG(snap.png); ok {
+	if data, ok := ValidatePNG(snap.png); ok {
 		return ClipPayload{Kind: ClipPNG, Data: data}
 	}
 	if len(snap.dib) > 0 {
@@ -257,14 +272,14 @@ func (snap clipboardSnapshot) payload() ClipPayload {
 	return ClipPayload{Kind: snap.kind}
 }
 
-func (snap *clipboardSnapshot) readImagesLocked(wantImage bool, pngFormat uintptr, available func(uintptr) bool, readImage func(uintptr, int) ([]byte, error)) error {
+func (snap *clipboardSnapshot) readImagesLocked(wantImage bool, pngFormat uintptr, available func(uintptr) bool, readImage func(uintptr, int) ([]byte, bool, error)) error {
 	if pngFormat != 0 && available(pngFormat) {
 		snap.kind = ClipEmpty
 		if !wantImage {
 			return nil
 		}
 		var err error
-		snap.png, err = readImage(pngFormat, MaxClipboardBytes)
+		snap.png, snap.imageReadFailed, err = readImage(pngFormat, MaxClipboardBytes)
 		if err != nil {
 			return err
 		}
@@ -273,8 +288,10 @@ func (snap *clipboardSnapshot) readImagesLocked(wantImage bool, pngFormat uintpt
 	if available(cfDIB) {
 		snap.kind = ClipEmpty
 		if wantImage {
+			var failed bool
 			var err error
-			snap.dib, err = readImage(cfDIB, maxDIBBytes)
+			snap.dib, failed, err = readImage(cfDIB, maxDIBBytes)
+			snap.imageReadFailed = snap.imageReadFailed || failed
 			return err
 		}
 	}
@@ -282,12 +299,43 @@ func (snap *clipboardSnapshot) readImagesLocked(wantImage bool, pngFormat uintpt
 }
 
 // Read inspects the Windows clipboard and returns either UTF-8 text or a PNG image.
-func (c OSClipboard) Read() (ClipPayload, error) {
+func (c *OSClipboard) Read() (ClipPayload, error) {
 	payload, _, err := c.readClipboard(true)
 	return payload, err
 }
 
-func (c OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error) {
+func (c *OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error) {
+	return c.cache.read(wantImage, c.SequenceNumber, c.readClipboardSnapshot)
+}
+
+func (c *clipboardCache) read(wantImage bool, sequence func() uint32, readSnapshot func(bool) (clipboardSnapshot, uint32, error)) (ClipPayload, uint32, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	curSeq := sequence()
+	if curSeq != 0 && c.valid && c.seq == curSeq && (c.hasImage || !wantImage) {
+		if !wantImage && c.payload.Kind == ClipPNG {
+			return ClipPayload{Kind: ClipEmpty}, curSeq, nil
+		}
+		payload := c.payload
+		payload.Data = bytes.Clone(payload.Data)
+		return payload, curSeq, nil
+	}
+
+	snap, seq, err := readSnapshot(wantImage)
+	if err != nil {
+		return ClipPayload{}, seq, err
+	}
+	payload := snap.payload()
+	if !(payload.Kind == ClipEmpty && snap.imageReadFailed) && seq != 0 && seq == sequence() {
+		c.valid = true
+		c.seq = seq
+		c.hasImage = wantImage
+		c.payload = ClipPayload{Kind: payload.Kind, Data: bytes.Clone(payload.Data)}
+	}
+	return payload, seq, nil
+}
+
+func (c *OSClipboard) readClipboardSnapshot(wantImage bool) (clipboardSnapshot, uint32, error) {
 	pngFormat, _ := registerPNGFormat()
 	var snap clipboardSnapshot
 	var seq uint32
@@ -311,10 +359,7 @@ func (c OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error) 
 			}, readClipboardImageLocked)
 		})
 	})
-	if err != nil {
-		return ClipPayload{}, seq, err
-	}
-	return snap.payload(), seq, nil
+	return snap, seq, err
 }
 
 type clipboardMem struct {
@@ -346,18 +391,18 @@ func prepareClipboardMem(format, size uintptr, src unsafe.Pointer) (clipboardMem
 }
 
 // WriteText writes UTF-8 text as CF_UNICODETEXT, with CRLF for Windows apps.
-func (c OSClipboard) WriteText(text string) error {
+func (c *OSClipboard) WriteText(text string) error {
 	_, err := c.writeClipboard(ClipPayload{Kind: ClipText, Data: []byte(text)}, nil)
 	return err
 }
 
 // WritePNG writes an image in both native "PNG" and 32-bit CF_DIB formats.
-func (c OSClipboard) WritePNG(pngBytes []byte) error {
+func (c *OSClipboard) WritePNG(pngBytes []byte) error {
 	_, err := c.writeClipboard(ClipPayload{Kind: ClipPNG, Data: pngBytes}, nil)
 	return err
 }
 
-func (c OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq uint32, err error) {
+func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq uint32, err error) {
 	var mem []clipboardMem
 	defer func() {
 		for _, item := range mem {
@@ -400,6 +445,8 @@ func (c OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq u
 		mem = append(mem, textMem)
 	}
 
+	c.cache.mu.Lock()
+	defer c.cache.mu.Unlock()
 	err = onClipboardThread(func(hwnd uintptr) error {
 		return withOpenClipboard(hwnd, func() error {
 			seq = c.SequenceNumber()
@@ -422,5 +469,7 @@ func (c OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq u
 			return writeErr
 		})
 	})
+	c.cache.valid = false
+	c.cache.payload = ClipPayload{}
 	return seq, err
 }

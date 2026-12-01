@@ -99,11 +99,13 @@ FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 DESKTOP_LINK="$HOME/Desktop/ReimsShare"
 TMP_DIR="$APP_DIR/tmp"
 INJECT_LOCK="$TMP_DIR/injecting"
+CLIP_LOCK="$TMP_DIR/clip.lock"
 mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR"
-rm -f "$INJECT_LOCK" 2>/dev/null || true
+rm -rf "$CLIP_LOCK" "$CLIP_LOCK".reaping.* "$INJECT_LOCK" 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+CLIPBOARD_PID=""
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + `
@@ -119,7 +121,9 @@ cleanup() {
     if [ -n "$TEXT_INPUT_PID" ]; then
         kill "$TEXT_INPUT_PID" 2>/dev/null || true
     fi
-    rm -f "$INJECT_LOCK" 2>/dev/null || true
+    if [ -n "$CLIPBOARD_PID" ]; then
+        kill "$CLIPBOARD_PID" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -129,8 +133,11 @@ trap 'exit 0' INT TERM
 load_conf() {
     if [ -f "/Volumes/REIMSTOOLS/config" ] &&
         { [ ! -f "$CONF" ] || same_guest_identity "$CONF" "/Volumes/REIMSTOOLS/config"; }; then
-        cp "/Volumes/REIMSTOOLS/config" "$CONF" 2>/dev/null || true
-        chmod 600 "$CONF" 2>/dev/null || true
+        if conf_tmp=$(mktemp "$TMP_DIR/config.XXXXXX"); then
+            if ! cp "/Volumes/REIMSTOOLS/config" "$conf_tmp" || ! mv -f "$conf_tmp" "$CONF"; then
+                rm -f "$conf_tmp"
+            fi
+        fi
     fi
     if [ -f "$CONF" ]; then
         # shellcheck disable=SC1090
@@ -403,15 +410,17 @@ apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
     [ -n "$cfg_json" ] || return 0
-    sync_drive_mounts "$cfg_json"
-    folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
-    sync_folder_mounts "${folders_count:-0}"
-    sync_keymap_carrier "$cfg_json"
     if printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
         clip_enabled="0"
     else
         clip_enabled="1"
     fi
+    printf '%s\n' "$clip_enabled" > "$TMP_DIR/clip_enabled.tmp" &&
+        mv -f "$TMP_DIR/clip_enabled.tmp" "$TMP_DIR/clip_enabled"
+    sync_drive_mounts "$cfg_json"
+    folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    sync_folder_mounts "${folders_count:-0}"
+    sync_keymap_carrier "$cfg_json"
     if printf '%s' "$cfg_json" | grep -q '"prevent_sleep"[[:space:]]*:[[:space:]]*true'; then
         if [ -z "$CAFFEINATE_PID" ] || ! kill -0 "$CAFFEINATE_PID" 2>/dev/null; then
             if command -v caffeinate >/dev/null 2>&1; then
@@ -438,13 +447,16 @@ report_status() {
     curl -fsS -m "${1:-3}" -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":10,\"keymap_active\":$keymap_active}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":11,\"keymap_active\":$keymap_active}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
 read_local_clipboard() {
     out_file="$1"
-    cinfo=$(osascript -e 'clipboard info' 2>/dev/null || true)
+    if ! cinfo=$(osascript -e 'clipboard info' 2>/dev/null); then
+        echo "empty"
+        return 0
+    fi
     case "$cinfo" in
         *utf8*|*"Unicode text"*|*string*)
             if pbpaste >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
@@ -467,29 +479,27 @@ read_local_clipboard() {
     esac
     case "$cinfo" in
         *TIFF*)
-            tiff_tmp="$TMP_DIR/clip_in.tiff"
+            tiff_tmp="$out_file.tiff"
             rm -f "$tiff_tmp" "$out_file"
             if osascript -e "set fp to open for access POSIX file \"$tiff_tmp\" with write permission" \
                          -e "set eof fp to 0" \
                          -e "write (the clipboard as TIFF picture) to fp" \
-                         -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ] &&
-               sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
-                rm -f "$tiff_tmp"
-                echo "png"
-                return 0
+                         -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ]; then
+                if [ "${2:-}" = "keep_tiff" ]; then
+                    if mv -f "$tiff_tmp" "$out_file"; then
+                        echo "tiff"
+                        return 0
+                    fi
+                elif sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
+                    rm -f "$tiff_tmp"
+                    echo "png"
+                    return 0
+                fi
             fi
             rm -f "$tiff_tmp"
             ;;
     esac
-    case "$cinfo" in
-        *PNGf*|*TIFF*)
-            echo "empty"
-            ;;
-        *)
-            pbpaste >"$out_file" 2>/dev/null || : >"$out_file"
-            echo "text"
-            ;;
-    esac
+    echo "empty"
 }
 
 write_local_png() {
@@ -505,19 +515,109 @@ local_clip_hash() {
 }
 
 clip_header() {
-    awk -v name="$1:" 'tolower($1)==name {gsub(/\r/,"",$2); print $2; exit}' "$hdr_out"
+    while IFS=':' read -r hdr_key hdr_val; do
+        case "$1:$hdr_key" in
+            x-clip-hash:[Xx]-[Cc][Ll][Ii][Pp]-[Hh][Aa][Ss][Hh]|\
+            x-clip-kind:[Xx]-[Cc][Ll][Ii][Pp]-[Kk][Ii][Nn][Dd]|\
+            x-clip-seq:[Xx]-[Cc][Ll][Ii][Pp]-[Ss][Ee][Qq])
+                hdr_val=${hdr_val#"${hdr_val%%[![:space:]]*}"}
+                hdr_val=${hdr_val%"${hdr_val##*[![:space:]]}"}
+                printf '%s\n' "$hdr_val"
+                return 0
+                ;;
+        esac
+    done < "$hdr_out"
 }
 
 last_local_hash=""
 last_server_hash=""
 last_server_seq=""
-clip_enabled="1"
 tick=0
 TAB=$(printf '\t')
 
+clip_lock_recent() {
+    lock_at="$2"
+    case "$lock_at" in
+        ""|*[!0-9]*)
+            lock_at=$(stat -f %m "$1" 2>/dev/null) ||
+                lock_at=$(stat -c %Y "$1" 2>/dev/null) || return 1
+            ;;
+    esac
+    [ "$lock_at" -ge "$(($(date +%s) - 15))" ]
+}
+
+clip_lock_owner_active() {
+    case "$2" in
+        ""|0|*[!0-9]*) clip_lock_recent "$1" "$3" ;;
+        *) kill -0 "$2" 2>/dev/null ;;
+    esac
+}
+
+acquire_clip_lock() {
+    if ! mkdir "$CLIP_LOCK" 2>/dev/null; then
+        lock_pid=""
+        lock_time=""
+        [ ! -f "$CLIP_LOCK/pid" ] || IFS= read -r lock_pid < "$CLIP_LOCK/pid" || lock_pid=""
+        [ ! -f "$CLIP_LOCK/at" ] || IFS= read -r lock_time < "$CLIP_LOCK/at" || lock_time=""
+        clip_lock_owner_active "$CLIP_LOCK" "$lock_pid" "$lock_time" && return 1
+
+        # Serialize stale lock removal and recheck ownership before deleting.
+        (
+            reap_lock="$CLIP_LOCK.reaping.$(sh -c 'echo $PPID')"
+            mkdir "$reap_lock" 2>/dev/null || exit 1
+            trap 'rmdir "$reap_lock"' EXIT
+            trap 'exit 1' INT TERM
+            for claim in "$CLIP_LOCK".reaping.*; do
+                [ "$claim" != "$reap_lock" ] || continue
+                kill -0 "${claim##*.}" 2>/dev/null && exit 1
+                rmdir "$claim" 2>/dev/null || true
+            done
+            lock_pid=""
+            lock_time=""
+            [ ! -f "$CLIP_LOCK/pid" ] || IFS= read -r lock_pid < "$CLIP_LOCK/pid" || lock_pid=""
+            [ ! -f "$CLIP_LOCK/at" ] || IFS= read -r lock_time < "$CLIP_LOCK/at" || lock_time=""
+            [ -d "$CLIP_LOCK" ] || exit 0
+            clip_lock_owner_active "$CLIP_LOCK" "$lock_pid" "$lock_time" && exit 1
+            rm -rf "$CLIP_LOCK"
+        ) || return 1
+        mkdir "$CLIP_LOCK" 2>/dev/null || return 1
+    fi
+    printf '%s\n' "$cur_pid" > "$CLIP_LOCK/pid"
+    date +%s > "$CLIP_LOCK/at"
+}
+
+release_clip_lock() {
+    lock_pid=""
+    [ ! -f "$CLIP_LOCK/pid" ] || IFS= read -r lock_pid < "$CLIP_LOCK/pid" || lock_pid=""
+    [ -z "$lock_pid" ] || [ "$lock_pid" = "${cur_pid:-}" ] || return 0
+    rm -f "$CLIP_LOCK/at" "$CLIP_LOCK/pid" 2>/dev/null || true
+    rmdir "$CLIP_LOCK" 2>/dev/null || true
+}
+
+inject_lock_active() {
+    [ -f "$INJECT_LOCK" ] || return 1
+    lock_value=""
+    IFS= read -r lock_value < "$INJECT_LOCK" || lock_value=""
+    case "$lock_value" in
+        *:*) lock_pid="${lock_value%%:*}"; lock_time="${lock_value#*:}" ;;
+        *) lock_pid=""; lock_time="$lock_value" ;;
+    esac
+    clip_lock_owner_active "$INJECT_LOCK" "$lock_pid" "$lock_time" && return 0
+    rm -f "$INJECT_LOCK" 2>/dev/null || true
+    return 1
+}
+
 sync_clipboard() {
-    [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
-    if [ -f "$INJECT_LOCK" ]; then
+    if [ -z "$REIMS_HOST_URL" ] || [ -z "$REIMS_TOKEN" ]; then
+        sleep 2
+        return 0
+    fi
+    if ! acquire_clip_lock; then
+        sleep 1
+        return 0
+    fi
+    if inject_lock_active; then
+        release_clip_lock
         sleep 1
         return 0
     fi
@@ -527,6 +627,7 @@ sync_clipboard() {
 
     local_kind=$(read_local_clipboard "$clip_in")
     cur_hash=$(local_clip_hash "$local_kind" "$clip_in")
+    release_clip_lock
     post_conflict=0
 
     if [ "$local_kind" != "empty" ] && [ -n "$last_local_hash" ] && [ "$cur_hash" != "$last_local_hash" ]; then
@@ -550,6 +651,9 @@ sync_clipboard() {
                 ;;
             204|413)
                 last_local_hash="$cur_hash"
+                if [ -z "$last_server_seq" ]; then
+                    last_server_hash=""
+                fi
                 ;;
             409)
                 post_conflict=1
@@ -558,30 +662,46 @@ sync_clipboard() {
     fi
 
     # Long-poll up to 2s: host changes return immediately (~150ms), idle stays quiet.
+    clip_url="$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=image"
+    if [ -n "$last_server_seq" ]; then
+        clip_url="$clip_url&since_seq=$last_server_seq"
+    fi
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
         -H "Authorization: Bearer $REIMS_TOKEN" \
-        "$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=image" 2>/dev/null) || code=000
+        "$clip_url" 2>/dev/null) || code=000
     case "$code" in
         200)
             new_hash=$(clip_header x-clip-hash)
-            [ -n "$new_hash" ] || return 0
+            [ -n "$new_hash" ] || { sleep 2; return 0; }
             new_kind=$(clip_header x-clip-kind)
             new_seq=$(clip_header x-clip-seq)
+            acquire_clip_lock || {
+                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
+                return 0
+            }
+            if inject_lock_active; then
+                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
+                release_clip_lock
+                return 0
+            fi
             post_get_kind=$(read_local_clipboard "$clip_in")
             post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
             if [ "$post_get_hash" != "$cur_hash" ]; then
+                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
                 last_server_seq="$new_seq"
+                release_clip_lock
                 return 0
             fi
             if [ "$new_hash" != "$cur_hash" ]; then
                 if [ "$new_kind" = "png" ]; then
-                    write_local_png "$clip_out" || return 0
+                    write_local_png "$clip_out" || { release_clip_lock; sleep 2; return 0; }
                 else
-                    pbcopy <"$clip_out" 2>/dev/null || return 0
+                    pbcopy <"$clip_out" 2>/dev/null || { release_clip_lock; sleep 2; return 0; }
                 fi
                 post_get_kind=$(read_local_clipboard "$clip_in")
                 post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
             fi
+            release_clip_lock
             last_local_hash="$post_get_hash"
             last_server_hash="$new_hash"
             last_server_seq="$new_seq"
@@ -607,15 +727,40 @@ sync_clipboard() {
             # Feature disabled on host: back off instead of busy-looping osascript + curl.
             sleep 5
             ;;
-        000)
+        *)
             sleep 2
             ;;
     esac
 }
 
+clipboard_loop() {
+    cur_pid=$(sh -c 'echo $PPID')
+    while :; do
+        load_conf
+        clip_enabled=1
+        if [ -f "$TMP_DIR/clip_enabled" ]; then
+            read -r clip_enabled < "$TMP_DIR/clip_enabled"
+        fi
+        if [ "$clip_enabled" = "1" ]; then
+            sync_clipboard
+        else
+            sleep 3
+            if [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ]; then
+                cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null) || continue
+                if [ -n "$cfg_json" ] && ! printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
+                    printf '1\n' > "$TMP_DIR/clip_enabled.worker.tmp" &&
+                        mv -f "$TMP_DIR/clip_enabled.worker.tmp" "$TMP_DIR/clip_enabled"
+                fi
+            fi
+        fi
+    done
+}
+
 ` + guestFileSync + `
 
 text_input_loop() {
+    trap 'exit 0' INT TERM
+    cur_pid=$(sh -c 'echo $PPID')
     hdr="$TMP_DIR/txt_hdr"
     body="$TMP_DIR/txt_body"
     bak="$TMP_DIR/txt_clip_bak"
@@ -631,22 +776,40 @@ text_input_loop() {
             "$REIMS_HOST_URL/v1/text-input?wait=25" 2>/dev/null || echo "000")
         if [ "$code" = "200" ]; then
             input_id=$(awk 'tolower($1)=="x-input-id:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr")
-            : > "$INJECT_LOCK"
-            pbpaste >"$bak" 2>/dev/null || : >"$bak"
-            pbcopy <"$body" 2>/dev/null || true
+            attempts=0
+            while ! acquire_clip_lock; do
+                attempts=$((attempts + 1))
+                [ "$attempts" -lt 35 ] || break
+                sleep 0.1
+            done
+            [ "$attempts" -lt 35 ] || continue
+            trap 'rm -f "$INJECT_LOCK" 2>/dev/null || true; release_clip_lock' EXIT
+            printf '%s:%s\n' "$cur_pid" "$(date +%s)" > "$INJECT_LOCK"
+            bak_kind=$(read_local_clipboard "$bak" keep_tiff)
+            if ! pbcopy <"$body" 2>/dev/null; then
+                trap - EXIT
+                rm -f "$INJECT_LOCK" 2>/dev/null || true
+                release_clip_lock
+                continue
+            fi
             inj_hash=$(hash_file "$body")
             if [ -n "$input_id" ]; then
                 curl -fsS -m 8 -X POST \
                     -H "Authorization: Bearer $REIMS_TOKEN" \
                     "$REIMS_HOST_URL/v1/text-input/ack?id=$input_id" >/dev/null 2>&1 || true
             fi
-            # Restore prior text clipboard unless user copied something else during paste.
-            pbpaste >"$cur_chk" 2>/dev/null || : >"$cur_chk"
-            cur_after=$(hash_file "$cur_chk")
-            if [ "$cur_after" = "$inj_hash" ] && [ -s "$bak" ]; then
-                pbcopy <"$bak" 2>/dev/null || true
+            cur_kind=$(read_local_clipboard "$cur_chk" keep_tiff)
+            if [ "$cur_kind" = "text" ] && [ "$(local_clip_hash "$cur_kind" "$cur_chk")" = "$inj_hash" ]; then
+                case "$bak_kind" in
+                    text) [ ! -s "$bak" ] || pbcopy <"$bak" 2>/dev/null || true ;;
+                    png) [ ! -s "$bak" ] || write_local_png "$bak" || true ;;
+                    tiff) osascript -e "set the clipboard to (read (POSIX file \"$bak\") as TIFF picture)" >/dev/null 2>&1 || true ;;
+                    empty) pbcopy </dev/null 2>/dev/null || true ;;
+                esac
             fi
+            trap - EXIT
             rm -f "$INJECT_LOCK" 2>/dev/null || true
+            release_clip_lock
         elif [ "$code" != "204" ]; then
             sleep 1
         fi
@@ -655,23 +818,21 @@ text_input_loop() {
 
 text_input_loop &
 TEXT_INPUT_PID=$!
+clipboard_loop &
+CLIPBOARD_PID=$!
 
 while :; do
     if [ $((tick % 5)) -eq 0 ]; then
         load_conf
-        ensure_webdav_mount
         apply_host_config
+        ensure_webdav_mount
         report_status
-    fi
-    if [ "$clip_enabled" = "1" ]; then
-        sync_clipboard
-    else
-        sleep 3
     fi
     if [ "$mount_mode" != "webdav" ] && [ $((tick % 2)) -eq 0 ]; then
         sync_files
     fi
     tick=$((tick + 1))
+    sleep 2
 done
 `)
 }

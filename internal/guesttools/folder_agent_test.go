@@ -37,8 +37,8 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		}
 	}
 	agent, uninstall, install := string(GuestAgentScript()), string(GuestUninstallScript()), string(GuestInstallScript())
-	if CurrentAgentVersion != KeymapAgentVersion {
-		t.Fatalf("CurrentAgentVersion = %d, want keymap version %d", CurrentAgentVersion, KeymapAgentVersion)
+	if CurrentAgentVersion != ClipboardReliabilityAgentVersion {
+		t.Fatalf("CurrentAgentVersion = %d, want clipboard reliability version %d", CurrentAgentVersion, ClipboardReliabilityAgentVersion)
 	}
 	versionMarker := `"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,`
 	if !strings.Contains(agent, versionMarker) || !strings.Contains(install, "Reims Guest Tools installed") {
@@ -46,6 +46,21 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 	}
 	mounts := scriptSection(t, agent, "urlencode() {", "\nhash_file() {") +
 		scriptSection(t, agent, "\ndrive_mount_failures=", "\nreport_status() {")
+	t.Run("clipboard_setting_before_mounts", func(t *testing.T) {
+		run(t, folderShellFixture+mounts+`
+curl() { printf '{"clipboard_enabled":%s}' "$enabled"; }
+sync_drive_mounts() {
+    expect "$(cat "$TMP_DIR/clip_enabled")" "$expected"
+    [ ! -e "$TMP_DIR/clip_enabled.tmp" ]
+}
+enabled=false
+expected=0
+apply_host_config
+enabled=true
+expected=1
+apply_host_config
+`, "-s")
+	})
 	t.Run("reconcile", func(t *testing.T) {
 		run(t, folderShellFixture+mounts+folderReconcileChecks, "-s")
 	})

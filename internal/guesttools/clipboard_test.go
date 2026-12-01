@@ -124,6 +124,37 @@ func newClipboardTestServer(clip Clipboard) *Server {
 	return srv
 }
 
+func TestClipboardGETSequenceWithUnchangedHash(t *testing.T) {
+	clip := &memClipboard{kind: ClipText, data: []byte("same text"), seq: 7}
+	srv := newClipboardTestServer(clip)
+	initial := clipboardRequest(t, srv, http.MethodGet, "", "", "", nil)
+	hash := initial.Header().Get("X-Clip-Hash")
+	if initial.Code != http.StatusOK || hash == "" || initial.Header().Get("X-Clip-Seq") != "7" {
+		t.Fatalf("initial GET: %d %v", initial.Code, initial.Header())
+	}
+	if err := clip.WriteText("same text"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query, body string
+		status            int
+	}{
+		{"new sequence", "&since_seq=7&wait=2", "same text", http.StatusOK},
+		{"same sequence", "&since_seq=8", "", http.StatusNotModified},
+		{"legacy guest", "", "", http.StatusNotModified},
+		{"invalid sequence", "&since_seq=invalid", "", http.StatusNotModified},
+		{"out of range sequence", "&since_seq=4294967296", "", http.StatusNotModified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := clipboardRequest(t, srv, http.MethodGet, "?since="+hash+tc.query, "", "", nil)
+			if got.Code != tc.status || got.Body.String() != tc.body || got.Header().Get("X-Clip-Seq") != "8" ||
+				got.Header().Get("X-Clip-Hash") != hash || got.Header().Get("X-Clip-Kind") != string(ClipText) {
+				t.Fatalf("GET: %d %v %q, want status %d and body %q", got.Code, got.Header(), got.Body, tc.status, tc.body)
+			}
+		})
+	}
+}
+
 func TestClipboardPOSTSequenceConflict(t *testing.T) {
 	oldPNG := makeSamplePNG(t, 255, 0, 0)
 	newPNG := makeSamplePNG(t, 0, 255, 0)
