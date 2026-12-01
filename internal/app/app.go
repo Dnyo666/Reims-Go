@@ -20,6 +20,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/installguide"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -66,6 +68,9 @@ type rebootWatcherEntry struct {
 }
 
 type App struct {
+	packetMu       sync.Mutex
+	packetBridges  map[string]*packetbridge.Bridge
+	networkMu      sync.Mutex
 	ctx            context.Context
 	mu             sync.Mutex
 	cfg            *config.Config
@@ -153,6 +158,7 @@ func (a *App) startup(ctx context.Context) {
 		go a.registerExistingGuestTools(pollCtx)
 	}
 	go a.finishAppUpdate()
+	go a.registerExistingPacketBridges(pollCtx)
 	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
@@ -186,6 +192,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.closePacketBridges()
 	if a.stopPoll != nil {
 		a.stopPoll()
 	}
@@ -366,6 +373,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			guidesChanged = guideMgr.CancelStopped(runningPIDs)
 		}
 		for name := range removedVMs {
+			a.stopPacketBridge(name)
 			a.mu.Lock()
 			delete(a.transitions, name)
 			delete(a.pendingChanges, name)
@@ -1100,6 +1108,8 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 }
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -1110,6 +1120,22 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 	}
 	defer release()
 	a.populateVMDetail(&cur)
+	if record, err := readNetworkRecord(cur.Directory); err != nil {
+		return err
+	} else if record.Pending {
+		return networkmsg.Localize(networkmsg.Error("packet_pending", nil), a.locale())
+	}
+	if cur.NetworkMode == "bridge" {
+		if opts.Network != nil {
+			return networkmsg.Localize(networkmsg.Error("mode_managed", nil), a.locale())
+		}
+		if opts.ExtraArgs != nil {
+			mode := reims.NetworkMode(false, *opts.ExtraArgs)
+			if mode != "bridge" || reims.PacketBridgePort(*opts.ExtraArgs) != reims.PacketBridgePort(cur.ExtraArgs) {
+				return networkmsg.Localize(networkmsg.Error("parameters_managed", nil), a.locale())
+			}
+		}
+	}
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	loc := a.cfg.Locale
@@ -1350,6 +1376,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // produce duplicate QEMU device IDs on upgrade.
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
@@ -1357,6 +1384,8 @@ func stripLegacyManagedExtraArgs(extraArgs string) string {
 }
 
 func (a *App) StartVM(name string) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	prep, err := a.prep(name)
 	if err != nil {
 		return err
@@ -1377,6 +1406,13 @@ func (a *App) StartVM(name string) error {
 	rep := host.Inspect(root)
 	if err := prep.CheckWHPX(rep); err != nil {
 		a.emitLog(name, "Start refused: "+err.Error())
+		return err
+	}
+	if err := a.prepareVMNetwork(c, curDetail); err != nil {
+		return err
+	}
+	curDetail, err = c.Show(a.baseCtx(), name)
+	if err != nil {
 		return err
 	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
@@ -1614,6 +1650,8 @@ func (a *App) DeleteVM(name string, keepFiles bool) error {
 	if err != nil {
 		return err
 	}
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	a.cancelRebootWatcher(name)
 	stopVMMonitor(name)
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
@@ -1622,6 +1660,7 @@ func (a *App) DeleteVM(name string, keepFiles bool) error {
 		a.emitLog(name, "Delete error: "+err.Error())
 		return err
 	}
+	a.stopPacketBridge(name)
 	a.mu.Lock()
 	delete(a.pendingChanges, name)
 	delete(a.transitions, name)

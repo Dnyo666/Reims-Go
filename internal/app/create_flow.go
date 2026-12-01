@@ -10,15 +10,30 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func (a *App) createVMFlow(opts reims.CreateOpts) error {
+func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
+	defer func() {
+		var coded *i18n.CodedError
+		if errors.As(err, &coded) && strings.HasPrefix(coded.Code, "E_NETWORK_") {
+			err = networkmsg.Localize(err, a.locale())
+		}
+	}()
 	if issues := a.ValidateCreate(opts); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
+	}
+	if opts.NetworkMode != "" {
+		enabled := opts.NetworkMode != "off"
+		opts.Network = &enabled
+	}
+	if opts.NetworkMode == "bridge" {
+		opts.SSHPort = 0
 	}
 	a.mu.Lock()
 	cfgCopy := *a.cfg
@@ -37,6 +52,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 	ctx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
 	taskID, w, finishTask := a.ctlTaskWriterWithCancel("vm-create", opts.Name, cancel)
+	if opts.NetworkMode == "bridge" {
+		tasks.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
+	}
+	if err := a.prepareCreateNetwork(ctx, c, opts); err != nil {
+		finishTask(err)
+		return err
+	}
 	a.emitLog(opts.Name, "Creating VM "+opts.Name+"...")
 
 	existingVMs, _ := c.List(ctx)
@@ -176,10 +198,23 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 			a.emitLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
 		}
 	}
+	if opts.NetworkMode == "bridge" {
+		if _, networkErr := a.applyVMNetwork(ctx, opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
+			err = networkmsg.Error("create_bridge_pending", networkErr, "name", opts.Name)
+			finishTask(err)
+			a.emitLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+			}
+			return err
+		}
+	}
 	finishTask(nil)
 	a.emitLog(opts.Name, "VM "+opts.Name+" ready.")
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	if startAfterCreate {
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
+	if startAfterCreate && ctx.Err() == nil {
 		return a.StartVM(opts.Name)
 	}
 	return nil

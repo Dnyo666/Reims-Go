@@ -15,6 +15,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -41,14 +43,14 @@ const (
 // HostCallbacks connects builtin extensions to host runtime services without
 // creating an import cycle with internal/app.
 type HostCallbacks struct {
-	GetConfig        func() config.Config
-	Log              func(source, line string)
-	EnsureGuestTools    func() (*guesttools.Server, int, error)
-	StopGuestTools      func()
-	ValidateDriveConfig func(guesttools.VMConfig) guesttools.VMConfig
-	OnIMEText           func(target host.IMETarget, text string)
-	StartColdReboot  func(vmName, qmpAddr string)
-	CancelColdReboot func(vmName string)
+	GetConfig              func() config.Config
+	Log                    func(source, line string)
+	EnsureGuestTools       func() (*guesttools.Server, int, error)
+	StopGuestTools         func()
+	ValidateDriveConfig    func(guesttools.VMConfig) guesttools.VMConfig
+	OnIMEText              func(target host.IMETarget, text string)
+	StartColdReboot        func(vmName, qmpAddr string)
+	CancelColdReboot       func(vmName string)
 	VMSharedDir            func(vmName string) string
 	GuestToolsImg          func(vmName string) string
 	OnInstallGuidesChanged func()
@@ -158,6 +160,28 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 					}
 					gtCfg, err := guesttools.LoadOrCreateVMConfig(p.VMDir, p.VMName, sharedDir, port)
 					if err == nil && gtCfg.Token != "" {
+						mode := reims.NetworkMode(false, p.ExtraArgs)
+						if mode == "bridge" {
+							loc := i18n.Auto
+							if cb.GetConfig != nil {
+								loc = cb.GetConfig().Locale
+							}
+							gtCfg, err = s.EnsureManagementNetwork(gtCfg)
+							if err != nil {
+								return nil, networkmsg.Localize(err, loc)
+							}
+							if err = guesttools.SaveVMConfig(p.VMDir, gtCfg); err != nil {
+								return nil, err
+							}
+							tokens, argsErr := reims.GuestToolsNetworkArgs(p.VMDir, gtCfg.ManagementOutPort, gtCfg.ManagementInPort)
+							if argsErr != nil {
+								return nil, networkmsg.Localize(argsErr, loc)
+							}
+							intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
+						} else {
+							s.StopManagementNetwork(p.VMName)
+							intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
+						}
 						if cb.ValidateDriveConfig != nil {
 							gtCfg = cb.ValidateDriveConfig(gtCfg)
 						}

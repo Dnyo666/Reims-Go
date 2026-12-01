@@ -810,7 +810,8 @@ export const App: React.FC = () => {
         borderless: false,
         capture: false,
         audio: true,
-        network: !isOffline,
+        network: true,
+        network_mode: 'nat',
         ssh_port: 0,
         logs: true,
         guest_lang: defaultGuestLang(locale),
@@ -835,6 +836,23 @@ export const App: React.FC = () => {
       })
       .catch((e) => {
         void refresh()
+        const parsed = parseAppError(e)
+        if (parsed.code === 'E_NETWORK_CREATE_BRIDGE_PENDING') {
+          setSelected(name)
+          toasts.push({
+            kind: 'error',
+            title: tr('toastCreated', { name }),
+            description: parsed.summary,
+            errorCode: parsed.code,
+            rawDetail: parsed.rawDetail,
+            detailsLabel: tr('errRawDetailsToggle'),
+            copyDetailsLabel: tr('errCopyDetails'),
+            action: { label: tr('settings'), onClick: () => {
+              api.GetVMDetail(name).then((d) => { setDetail(d); setSelected(name); setShowSettings(true) }).catch((err) => fail(tr('failGeneric'), err))
+            } },
+          })
+          return
+        }
         if (/\bcontext canceled\b/i.test(errText(e))) {
           toasts.push({
             kind: 'ok',
@@ -844,7 +862,6 @@ export const App: React.FC = () => {
           })
           return
         }
-        const parsed = parseAppError(e)
         toasts.push({
           kind: 'error',
           title: tr('failCreate', { name }),

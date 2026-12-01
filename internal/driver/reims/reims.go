@@ -72,6 +72,7 @@ type VMDetail struct {
 	AudioRaw               string `json:"audio_raw"`
 	Network                bool   `json:"network"`
 	NetworkSummary         string `json:"network_summary"`
+	NetworkMode            string `json:"network_mode"`
 	SSHPort                int    `json:"ssh_port"`
 	Logs                   bool   `json:"logs"`
 	LogLevel               string `json:"log_level"`
@@ -87,7 +88,7 @@ type VMDetail struct {
 	GuestToolsSleepActive  bool   `json:"guest_tools_sleep_active"`
 	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
 	// GuestToolsDisabled is set when the Guest Tools plugin is switched off.
-	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
+	GuestToolsDisabled bool         `json:"guest_tools_disabled,omitempty"`
 	SharedDir          string       `json:"shared_dir,omitempty"`
 	GuestLang          string       `json:"guest_lang,omitempty"`
 	SuspendInfo        *SuspendInfo `json:"suspend_info,omitempty"`
@@ -124,6 +125,8 @@ type CreateOpts struct {
 	Capture        *bool  `json:"capture,omitempty"`
 	Audio          *bool  `json:"audio,omitempty"`
 	Network        *bool  `json:"network,omitempty"`
+	NetworkMode    string `json:"network_mode,omitempty"`
+	UplinkGUID     string `json:"uplink_guid,omitempty"`
 	SSHPort        int    `json:"ssh_port,omitempty"`
 	Logs           *bool  `json:"logs,omitempty"`
 	GuestLang      string `json:"guest_lang,omitempty"`
@@ -187,6 +190,12 @@ func ValidateCreate(o CreateOpts, rep host.Report) []ValidationIssue {
 // ValidateCreateLocalized performs pre-save validation with localized issue messages.
 func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
+	if o.NetworkMode != "" && o.NetworkMode != "off" && o.NetworkMode != "nat" && o.NetworkMode != "bridge" {
+		issues = append(issues, ValidationIssue{Field: "network_mode", Code: "invalid_network_mode", Message: i18n.T(loc, "validate.invalid_network_mode")})
+	}
+	if o.NetworkMode == "bridge" && strings.TrimSpace(o.UplinkGUID) == "" {
+		issues = append(issues, ValidationIssue{Field: "uplink_guid", Code: "bridge_uplink_required", Message: i18n.T(loc, "validate.bridge_uplink_required")})
+	}
 	name := strings.TrimSpace(o.Name)
 	if !reVMName.MatchString(name) {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "invalid_name", Message: i18n.T(loc, "validate.invalid_name")})
@@ -671,6 +680,10 @@ func ParseShow(name, text string) VMDetail {
 		case "extra args":
 			d.ExtraArgs = v
 		}
+	}
+	d.NetworkMode = NetworkMode(d.Network, d.ExtraArgs)
+	if d.NetworkMode == "bridge" {
+		d.NetworkSummary = "Npcap"
 	}
 	return d
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -142,6 +143,13 @@ func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server,
 			continue
 		}
 		if cfg, ok := guesttools.ReadVMConfig(det.Directory); ok {
+			if det.NetworkMode == "bridge" && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 {
+				if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
+					a.emitLog(vm.Name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+				}
+			} else {
+				srv.StopManagementNetwork(vm.Name)
+			}
 			if cfg.SharedDir == "" {
 				cfg.SharedDir = a.vmSharedDir(vm.Name)
 			}
@@ -200,16 +208,34 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail) 
 		a.emitLog(name, "Warning: could not load Guest Tools config: "+err.Error())
 		return
 	}
+	merged := reims.StripGuestToolsNetworkArgs(cur.ExtraArgs)
+	if cur.NetworkMode == "bridge" {
+		cfg, err = srv.EnsureManagementNetwork(cfg)
+		if err == nil {
+			err = guesttools.SaveVMConfig(cur.Directory, cfg)
+		}
+		if err != nil {
+			a.emitLog(name, networkmsg.Text(a.locale(), "log.management_prepare_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+			return
+		}
+		tokens, argsErr := reims.GuestToolsNetworkArgs(cur.Directory, cfg.ManagementOutPort, cfg.ManagementInPort)
+		if argsErr != nil {
+			a.emitLog(name, networkmsg.Localize(argsErr, a.locale()).Error())
+			return
+		}
+		merged = strings.TrimSpace(merged + " " + reims.JoinShellArgs(tokens))
+	} else {
+		srv.StopManagementNetwork(name)
+	}
 	srv.RegisterVM(validatedDriveConfig(cfg))
-	if !attached {
-		return
+	if attached {
+		imgPath := a.guestToolsImagePath(name)
+		if err := guesttools.BuildToolsDiskImage(imgPath, cfg); err != nil {
+			a.emitLog(name, "Warning: could not refresh REIMSTOOLS disk: "+err.Error())
+			return
+		}
+		merged = reims.MergeGuestToolsArgs(merged, imgPath)
 	}
-	imgPath := a.guestToolsImagePath(name)
-	if err := guesttools.BuildToolsDiskImage(imgPath, cfg); err != nil {
-		a.emitLog(name, "Warning: could not refresh REIMSTOOLS disk: "+err.Error())
-		return
-	}
-	merged := reims.MergeGuestToolsArgs(cur.ExtraArgs, imgPath)
 	if merged != cur.ExtraArgs {
 		if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err == nil {
 			cur.ExtraArgs = merged

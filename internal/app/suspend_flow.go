@@ -38,6 +38,8 @@ func (a *App) isVMSuspended(d reims.VMDetail) bool {
 
 // SuspendVM saves a VM's running state and closes its QEMU process.
 func (a *App) SuspendVM(name string) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	prep, err := a.prep(name)
 	if err != nil {
 		return err
@@ -89,6 +91,8 @@ func (a *App) SuspendVM(name string) error {
 
 // ResumeVM restores a suspended VM with its original media and devices.
 func (a *App) ResumeVM(name string) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	prep, err := a.prep(name)
 	if err != nil {
 		return err
@@ -102,6 +106,9 @@ func (a *App) ResumeVM(name string) error {
 }
 
 func (a *App) resumeLocked(prep *vmstart.Prep, d reims.VMDetail) error {
+	if err := a.restoreVMNetworkChannels(prep.Client, d); err != nil {
+		return err
+	}
 	name := d.Name
 	end, err := a.beginSuspendTransition(name, "resuming")
 	if err != nil {
