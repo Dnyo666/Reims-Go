@@ -99,6 +99,7 @@ type App struct {
 	runtimeKinds   *rt.KindRegistry
 	uiHealth       uiHealthState
 	themeMode      installguide.Theme
+	vmClosePrompts sync.Map
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -1509,6 +1510,9 @@ func (a *App) StartVM(name string) error {
 	if prep.Runtime.Manifest.HasCapability("display-fixed-mode") &&
 		host.ShouldUseFixedGuestMode(curDetail.Borderless, curDetail.Resolution, rep.PrimaryDisplay) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
+	}
+	if prep.Runtime.Manifest.HasCapability("client-window-close") {
+		c.Env = append(c.Env, vmCloseRequestEnv(name)...)
 	}
 
 	a.mu.Lock()

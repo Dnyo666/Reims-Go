@@ -618,6 +618,10 @@ var catalog = map[Locale]map[string]string{
 		"vmstart.pin.non_lpe": "[CPU] 虚拟机配置了 {vcpus} vCPU（超过 {pthreads} 个 P 核线程），已自动将 QEMU (PID {pid}) 绑定到 P+E 核（{cores} 核 / {threads} 线程，掩码 {mask}；仅排除 {lpe} 个慢速 LP-E 核）",
 		"vmstart.pin.pcores": "[CPU] 已将 QEMU (PID {pid}) 绑定到 {cores} 个 P 核（{threads} 个逻辑线程，掩码 {mask}；未占用 {excluded} 个 E 核）",
 		"vmstart.pin.skipped": "[CPU] 跳过绑核：虚拟机配置了 {vcpus} vCPU，超过可用安全绑定线程上限（P 核仅 {pthreads} 线程），已使用全部核心避免超售卡顿",
+		"window.close.description": "关机将请求系统关闭。挂起会保存当前会话。",
+		"window.close.description_no_suspend": "当前运行时不支持挂起。关机将请求系统关闭。",
+		"window.close.suspend": "挂起",
+		"window.close.title": "关闭「{name}」？",
 	},
 	EnUS: {
 		"affinity.applied.all": "[CPU] Set QEMU (PID {pid}) affinity to all CPUs ({count} logical CPUs, mask {mask}{eco})",
@@ -1234,6 +1238,10 @@ var catalog = map[Locale]map[string]string{
 		"vmstart.pin.non_lpe": "[CPU] VM has {vcpus} vCPUs (exceeds {pthreads} P-core threads); pinned QEMU (PID {pid}) to P+E cores ({cores} cores / {threads} logical CPUs, mask {mask}; {lpe} slow LP-E cores excluded)",
 		"vmstart.pin.pcores": "[CPU] Pinned QEMU (PID {pid}) to {cores} P-cores ({threads} logical CPUs, mask {mask}; {excluded} E/LP-E cores excluded)",
 		"vmstart.pin.skipped": "[CPU] Skipped CPU pinning: VM has {vcpus} vCPUs, exceeding safe headroom (only {pthreads} P-core threads); using all host CPUs to avoid spinlock stall",
+		"window.close.description": "Shut down asks macOS to shut down. Suspend saves the session.",
+		"window.close.description_no_suspend": "The current runtime does not support suspend. Shut down asks macOS to shut down.",
+		"window.close.suspend": "Suspend",
+		"window.close.title": "Close “{name}”?",
 	},
 }
 
@@ -1405,4 +1413,5 @@ var paramOrder = map[string][]string{
 	"vmstart.pin.non_lpe": {"vcpus", "pthreads", "pid", "cores", "threads", "mask", "lpe"},
 	"vmstart.pin.pcores": {"pid", "cores", "threads", "mask", "excluded"},
 	"vmstart.pin.skipped": {"vcpus", "pthreads"},
+	"window.close.title": {"name"},
 }

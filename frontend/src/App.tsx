@@ -891,9 +891,11 @@ export const App: React.FC = () => {
 
   // Global shortcuts (docs/design-guidelines.md §6). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  const appDialogOpen = showSetup || showWizard || showSettings || affinityTarget || deleteTarget ||
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
-    if (showSetup || showWizard || showSettings || affinityTarget || deleteTarget || discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate) return
+    if (appDialogOpen) return
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
     const k = e.key.toLowerCase()
     if (k === 'n') { e.preventDefault(); openWizard() }
