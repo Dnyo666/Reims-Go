@@ -40,14 +40,6 @@ export function CompactVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
 
 export function CompactVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
 
-export function OptimizeVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
-
-export function OptimizeVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
-
-export function OpenWindowsSecurityExclusions():Promise<void>;
-
-export function GetDefenderExclusionCommand():Promise<string>;
-
 export function CompleteSetup(arg1:string):Promise<void>;
 
 export function CopyVMScreenshot(arg1:string):Promise<void>;
@@ -122,6 +114,10 @@ export function GenerateVMSMBIOS(arg1:string):Promise<opencore.SMBIOSIdentity>;
 
 export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 
+export function GetDefenderExclusionCommand():Promise<string>;
+
+export function GetFullscreenHotkey():Promise<app.FullscreenHotkeyStatus>;
+
 export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSStatus>;
 
 export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
@@ -142,8 +138,6 @@ export function GetVMAffinity(arg1:string):Promise<app.VMAffinityStatus>;
 
 export function GetVMAffinityWithDriver(arg1:string,arg2:string):Promise<app.VMAffinityStatus>;
 
-export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
-
 export function GetVMDetail(arg1:string):Promise<reims.VMDetail>;
 
 export function GetVMDisplayWithDriver(arg1:string,arg2:string):Promise<app.VMDisplayStatus>;
@@ -151,6 +145,8 @@ export function GetVMDisplayWithDriver(arg1:string,arg2:string):Promise<app.VMDi
 export function GetVMDriveShareSettings(arg1:string):Promise<app.DriveShareSettings>;
 
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
+
+export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
 
 export function GetVMMacOS(arg1:string):Promise<string>;
 
@@ -228,6 +224,12 @@ export function OpenVSCodeSSH(arg1:string,arg2:string):Promise<void>;
 
 export function OpenVSCodeSSHWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function OpenWindowsSecurityExclusions():Promise<void>;
+
+export function OptimizeVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
+
+export function OptimizeVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
+
 export function PanelBridgeCall(arg1:string,arg2:string,arg3:Record<string, any>):Promise<any>;
 
 export function PeekPluginMarket(arg1:string,arg2:string):Promise<plugin.MarketBrowseResult>;
@@ -286,6 +288,8 @@ export function SetAutoPinPCores(arg1:boolean):Promise<void>;
 
 export function SetDataRoot(arg1:string):Promise<void>;
 
+export function SetFullscreenHotkey(arg1:app.FullscreenHotkeyConfig):Promise<app.FullscreenHotkeyStatus>;
+
 export function SetGuestPreventSleep(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetGuestToolsHostDNS(arg1:string,arg2:boolean):Promise<void>;
@@ -308,9 +312,9 @@ export function SetVMAffinityWithDriver(arg1:string,arg2:string,arg3:app.VMAffin
 
 export function SetVMDisplayWithDriver(arg1:string,arg2:string,arg3:string):Promise<app.VMDisplayStatus>;
 
-export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
-
 export function SetVMDriveShareSettings(arg1:string,arg2:boolean,arg3:Array<string>):Promise<app.DriveShareSettings>;
+
+export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
 
 export function SetVMNote(arg1:string,arg2:string):Promise<void>;
 

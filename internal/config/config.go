@@ -32,6 +32,9 @@ type Config struct {
 	SyncHostMemorySMBIOS bool   `json:"sync_host_memory_smbios,omitempty"`
 	HostDNSMode          string `json:"host_dns_mode,omitempty"`
 	HostDNSDoHURL        string `json:"host_dns_doh_url,omitempty"`
+
+	FullscreenHotkeyEnabled bool   `json:"fullscreen_hotkey_enabled,omitempty"`
+	FullscreenHotkey        string `json:"fullscreen_hotkey,omitempty"`
 }
 
 // ShouldMinimizeToTray returns true when closing the main window should hide to tray.
@@ -209,8 +212,21 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg := Default()
-	if err := json.Unmarshal(raw, cfg); err != nil {
+	disk := struct {
+		*Config
+		FullscreenHotkeyEnabled json.RawMessage `json:"fullscreen_hotkey_enabled"`
+		FullscreenHotkey        json.RawMessage `json:"fullscreen_hotkey"`
+	}{Config: cfg}
+	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, err
+	}
+	if len(disk.FullscreenHotkeyEnabled) != 0 {
+		// The optional shortcut fields retain their defaults on a type mismatch.
+		_ = json.Unmarshal(disk.FullscreenHotkeyEnabled, &cfg.FullscreenHotkeyEnabled)
+	}
+	if len(disk.FullscreenHotkey) != 0 {
+		_ = json.Unmarshal(disk.FullscreenHotkey, &cfg.FullscreenHotkey)
+		cfg.FullscreenHotkey = strings.TrimSpace(cfg.FullscreenHotkey)
 	}
 	if cfg.DataRoot == "" {
 		cfg.DataRoot = filepath.Dir(path)
