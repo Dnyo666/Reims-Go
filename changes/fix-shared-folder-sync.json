@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复默认共享文件夹 WebDAV 认证挂载与失效重连、兜底同步同名覆盖和单文件异常中止，以及便携目录移动后的共享路径漂移（需在虚拟机内重新安装 Guest Tools 升级至 v11）。",
+  "en": "Fix default shared-folder WebDAV credential mounting and stale-mount recovery, fallback sync same-name overwrites and single-file stat aborts, and shared-folder path drift after moving a portable directory (reinstall Guest Tools in macOS to upgrade to v11)."
+}

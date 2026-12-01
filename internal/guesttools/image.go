@@ -207,29 +207,69 @@ update_desktop_link() {
 }
 
 mount_mode="sync"
+share_mount_failed="0"
+share_probe_failures=0
+share_unresponsive_logged="0"
 
 ensure_webdav_mount() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
-    if is_reims_dav_mounted "$SHARE_MOUNT" "/dav/$(urlencode "$REIMS_VM")/"; then
-        mount_mode="webdav"
-        update_desktop_link "$SHARE_MOUNT"
-        return 0
-    fi
-    if is_drive_mounted "$SHARE_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1; then
+    if [ -L "$SHARE_MOUNT" ]; then
+        share_probe_failures=0
         mount_mode="sync"
         update_desktop_link "$SHARE_SYNC"
         return 0
     fi
-    host_addr=${REIMS_HOST_URL#http://}
-    host_addr=${host_addr#https://}
-    host_addr=${host_addr%/}
-    dav_url="http://reims:${REIMS_TOKEN}@${host_addr}/dav/$(urlencode "$REIMS_VM")/"
-    mkdir -p "$SHARE_MOUNT"
-    if mount_webdav -v "ReimsShare" "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1 || \
-       mount_webdav "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1; then
+    share_route="/dav/$(urlencode "$REIMS_VM")/"
+    case "$(reims_dav_mount_match "$SHARE_MOUNT" "$share_route")" in
+        exact)
+            if [ -d "$SHARE_MOUNT" ] && ls "$SHARE_MOUNT" >/dev/null 2>&1; then
+                share_mount_failed="0"
+                share_probe_failures=0
+                share_unresponsive_logged="0"
+            else
+                share_probe_failures=$((share_probe_failures + 1))
+            fi
+            if [ "$share_probe_failures" -lt 3 ]; then
+                mount_mode="webdav"
+                update_desktop_link "$SHARE_MOUNT"
+                return 0
+            fi
+            if [ "$share_unresponsive_logged" = "0" ]; then
+                printf 'ReimsShare: WebDAV mount is unresponsive\n' >&2
+                share_unresponsive_logged="1"
+            fi
+            umount "$SHARE_MOUNT" >/dev/null 2>&1 || umount -f "$SHARE_MOUNT" >/dev/null 2>&1 || true
+            ;;
+        stale)
+            share_probe_failures=0
+            unmount_shared_folder "$SHARE_MOUNT" || umount -f "$SHARE_MOUNT" >/dev/null 2>&1 || true
+            ;;
+        *)
+            share_probe_failures=0
+            ;;
+    esac
+
+    if is_drive_mounted "$SHARE_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1 ||
+       ! mkdir -p "$SHARE_MOUNT" 2>/dev/null || ! share_entries=$(ls -A "$SHARE_MOUNT" 2>/dev/null) || [ -n "$share_entries" ]; then
+        mount_mode="sync"
+        update_desktop_link "$SHARE_SYNC"
+        return 0
+    fi
+    dav_url="${REIMS_HOST_URL%/}$share_route"
+    share_exit=0
+    share_error=$(mount_authenticated_webdav -v "ReimsShare" "$dav_url" "$SHARE_MOUNT" 2>&1 >/dev/null) || share_exit=$?
+    if [ "$share_exit" -eq 0 ]; then
+        share_mount_failed="0"
+        share_probe_failures=0
+        share_unresponsive_logged="0"
         mount_mode="webdav"
         update_desktop_link "$SHARE_MOUNT"
     else
+        if [ "$share_mount_failed" = "0" ]; then
+            printf 'ReimsShare: mount failed (exit %s)\n' "$share_exit" >&2
+            [ -z "$share_error" ] || printf '%s\n' "$share_error" >&2
+            share_mount_failed="1"
+        fi
         mount_mode="sync"
         update_desktop_link "$SHARE_SYNC"
     fi
@@ -1080,11 +1120,14 @@ unmount_unused_drives() {
     done
 }
 
-is_reims_dav_mounted() {
-    [ -n "${REIMS_VM:-}" ] && [ -n "${REIMS_HOST_URL:-}" ] || return 1
+reims_dav_mount_match() {
+    [ -n "${REIMS_VM:-}" ] && [ -n "${REIMS_HOST_URL:-}" ] || return 0
     mount_host=${REIMS_HOST_URL#http://}
     mount_host=${mount_host#https://}
-    mount 2>/dev/null | awk -v target=" on $1 (" -v expected="${mount_host%/}${2%/}" '
+    mount_host_clean=${mount_host%/}
+    mount_host_name=${mount_host%%/*}
+    mount_host_name=${mount_host_name%:*}
+    mount 2>/dev/null | awk -v target=" on $1 (" -v expected="${mount_host_clean}${2%/}" -v expected_host="$mount_host_name" -v expected_route="${2%/}" '
         match($0, /^https?:\/\//) && (pos = index($0, target)) {
             split(substr($0, pos + length(target)), options, /[,)]/)
             if (options[1] != "webdav") next
@@ -1095,10 +1138,22 @@ is_reims_dav_mounted() {
             sub(/^.*@/, "", host)
             route = substr(source, slash)
             sub(/\/$/, "", route)
-            if (host route == expected) found = 1
+            if (host route == expected) {
+                matched = "exact"
+                exit
+            }
+            host_name = host
+            sub(/:[0-9]+$/, "", host_name)
+            if (host_name == expected_host && route == expected_route) {
+                matched = "stale"
+            }
         }
-        END { exit !found }
+        END { if (matched != "") print matched }
     '
+}
+
+is_reims_dav_mounted() {
+    [ "$(reims_dav_mount_match "$1" "$2")" = "exact" ]
 }
 
 owns_folder_mount_point() {
