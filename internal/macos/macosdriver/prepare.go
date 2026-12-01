@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -97,7 +98,7 @@ func (d *ReimsMacOSDriver) Start(ctx context.Context, req driver.StartRequest) (
 	if d.opts.MigrateLedger != nil {
 		d.opts.MigrateLedger(ledger)
 	}
-	baseArgs := stripLegacyManagedExtraArgs(cur.ExtraArgs)
+	baseArgs := startBaseArgs(cur.ExtraArgs, d.opts.ManagedByDesktop, req.ActivePlugins)
 	userExtraArgs := plugin.UserExtraArgs(baseArgs, ledger)
 	ownerIntent, err := d.prepareStart(ctx, cfg, c, active, ref.Name, cur, rep, userExtraArgs, stdout)
 	if err != nil {
@@ -113,7 +114,7 @@ func (d *ReimsMacOSDriver) Start(ctx context.Context, req driver.StartRequest) (
 	if active.Manifest.HasCapability("display-fixed-mode") && host.ShouldUseFixedGuestMode(cur.Borderless, cur.Resolution, rep.PrimaryDisplay) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
-	if active.Manifest.HasCapability("client-window-close") {
+	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
 		c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
 	}
 	if reconciled.Changed {
@@ -222,7 +223,7 @@ func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Inst
 }
 
 func (d *ReimsMacOSDriver) prepareColdReboot(cfg config.Config, name, vmDir string, rep host.Report, in *plugin.StartIntent) error {
-	if !rep.NeedsColdRebootWorkaround || !optionEnabled(d.opts.ColdRebootEnabled) {
+	if !d.opts.ManagedByDesktop || !rep.NeedsColdRebootWorkaround || !optionEnabled(d.opts.ColdRebootEnabled) {
 		in.ClearKeys = append(in.ClearKeys, keyWin10ColdReboot)
 		return nil
 	}
@@ -267,8 +268,13 @@ func (d *ReimsMacOSDriver) prepareHostMemorySMBIOS(cfg config.Config, rep host.R
 	})
 }
 
-func stripLegacyManagedExtraArgs(extraArgs string) string {
-	s := reims.StripGuestToolsArgs(extraArgs)
+func startBaseArgs(extraArgs string, managedByDesktop bool, active map[string]bool) string {
+	s := extraArgs
+	// The CLI has no bridge callback to replace the disk it sees in the VM
+	// configuration. Keep it attached if Guest Tools is still enabled.
+	if managedByDesktop || (active != nil && !active[builtin.IDGuestTools]) {
+		s = reims.StripGuestToolsArgs(s)
+	}
 	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)

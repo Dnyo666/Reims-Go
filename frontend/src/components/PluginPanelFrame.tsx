@@ -1,3 +1,4 @@
+import { AlertTriangle } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { getPluginMessageBundle, localeDir, parseAppError, t } from '../i18n'
 import { Locale, PanelContribution } from '../types'
@@ -7,9 +8,15 @@ import { locText } from './SchemaForm'
 
 interface Props {
   locale: Locale
-  panel: PanelContribution
+  panel: Omit<PanelContribution, 'convertValues'>
   assetToken: string
   appearance: 'light' | 'dark'
+  /** Omit the panel title bar (e.g. when hosted inside a tab/segmented view). */
+  headless?: boolean
+  /** Upper bound for the iframe height in px (defaults to 480 for inline panels). */
+  maxHeight?: number
+  /** Incrementing this reloads the iframe cleanly. */
+  refreshSignal?: number
 }
 
 /**
@@ -37,12 +44,21 @@ function buildSafePanelSrc(assetToken: string, pluginId: string | undefined, ent
   return `/plugin-assets/${encodeURIComponent(assetToken)}/${encodeURIComponent(pluginId)}/${segs.map(encodeURIComponent).join('/')}`
 }
 
-export const PluginPanelFrame: React.FC<Props> = ({ locale, panel, assetToken, appearance }) => {
+export const PluginPanelFrame: React.FC<Props> = ({
+  locale, panel, assetToken, appearance, headless, maxHeight = 480, refreshSignal = 0,
+}) => {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const localeRef = useRef<Locale>(locale)
   localeRef.current = locale
   const [failed, setFailed] = useState(false)
   const [nonce, setNonce] = useState(0)
+
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      setFailed(false)
+      setNonce((n) => n + 1)
+    }
+  }, [refreshSignal])
 
   const src = buildSafePanelSrc(assetToken, panel.pluginId, panel.entry)
 
@@ -113,8 +129,11 @@ export const PluginPanelFrame: React.FC<Props> = ({ locale, panel, assetToken, a
 
   if (failed || !src) {
     return (
-      <div className="plugin-panel-error">
-        <span>{t(locale, 'panelLoadFailed')}</span>
+      <div className="notice notice-error" role="alert">
+        <span className="notice-main">
+          <AlertTriangle size={15} className="notice-icon" aria-hidden="true" />
+          <span>{t(locale, 'panelLoadFailed')}</span>
+        </span>
         {src && (
           <Button onClick={() => { setFailed(false); setNonce((n) => n + 1) }}>
             {t(locale, 'installersRetry')}
@@ -125,8 +144,8 @@ export const PluginPanelFrame: React.FC<Props> = ({ locale, panel, assetToken, a
   }
 
   return (
-    <div className="plugin-panel-wrap">
-      <div className="plugin-panel-head">{locText(panel.title, locale, panel.id)}</div>
+    <div className={`plugin-panel-wrap rg-p-plugin-view${headless ? ' is-headless' : ''}`} data-plugin={panel.pluginId}>
+      {!headless && <div className="plugin-panel-head">{locText(panel.title, locale, panel.id)}</div>}
       <iframe
         key={nonce}
         ref={iframeRef}
@@ -135,7 +154,7 @@ export const PluginPanelFrame: React.FC<Props> = ({ locale, panel, assetToken, a
         src={src}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        style={{ height: Math.max(120, Math.min(480, panel.height || 220)) }}
+        style={{ height: Math.max(120, Math.min(maxHeight, panel.height || 220)) }}
         onLoad={syncTheme}
         onError={() => setFailed(true)}
       />

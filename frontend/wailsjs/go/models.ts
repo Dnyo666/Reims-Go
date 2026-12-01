@@ -56,6 +56,7 @@ export namespace app {
 	    active_runtime?: runtime.Installed;
 	    can_suspend: boolean;
 	    vms: driver.VMListItem[];
+	    vm_list_error?: string;
 	    transitions: Record<string, string>;
 	    pending_changes: Record<string, Array<PendingChange>>;
 	    active_guides?: string[];
@@ -84,6 +85,7 @@ export namespace app {
 	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
 	        this.can_suspend = source["can_suspend"];
 	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
+	        this.vm_list_error = source["vm_list_error"];
 	        this.transitions = source["transitions"];
 	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
 	        this.active_guides = source["active_guides"];
@@ -273,6 +275,7 @@ export namespace app {
 	    settings_pages?: plugin.SettingsPageContribution[];
 	    status_items?: plugin.StatusItemContribution[];
 	    panels?: plugin.PanelContribution[];
+	    image_sources?: plugin.ImageSourceContribution[];
 	    vm_templates?: plugin.VMTemplateContribution[];
 	    themes?: plugin.ThemeContribution[];
 	    locales?: plugin.ResolvedLocalePack[];
@@ -294,6 +297,7 @@ export namespace app {
 	        this.settings_pages = this.convertValues(source["settings_pages"], plugin.SettingsPageContribution);
 	        this.status_items = this.convertValues(source["status_items"], plugin.StatusItemContribution);
 	        this.panels = this.convertValues(source["panels"], plugin.PanelContribution);
+	        this.image_sources = this.convertValues(source["image_sources"], plugin.ImageSourceContribution);
 	        this.vm_templates = this.convertValues(source["vm_templates"], plugin.VMTemplateContribution);
 	        this.themes = this.convertValues(source["themes"], plugin.ThemeContribution);
 	        this.locales = this.convertValues(source["locales"], plugin.ResolvedLocalePack);
@@ -1307,24 +1311,6 @@ export namespace plugin {
 	        this.seeds = source["seeds"];
 	    }
 	}
-	export class ThemeLayout {
-	    sidebarPosition?: string;
-	    sidebarMode?: string;
-	    density?: string;
-	    titlebar?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeLayout(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.sidebarPosition = source["sidebarPosition"];
-	        this.sidebarMode = source["sidebarMode"];
-	        this.density = source["density"];
-	        this.titlebar = source["titlebar"];
-	    }
-	}
 	export class ThemeDecorationState {
 	    when: string;
 	    asset?: string;
@@ -1382,6 +1368,24 @@ export namespace plugin {
 		    }
 		    return a;
 		}
+	}
+	export class ThemeLayout {
+	    sidebarPosition?: string;
+	    sidebarMode?: string;
+	    density?: string;
+	    titlebar?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ThemeLayout(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sidebarPosition = source["sidebarPosition"];
+	        this.sidebarMode = source["sidebarMode"];
+	        this.density = source["density"];
+	        this.titlebar = source["titlebar"];
+	    }
 	}
 	export class ThemeFont {
 	    family: string;
@@ -1497,7 +1501,7 @@ export namespace plugin {
 	    uiScript?: string;
 	    layout?: ThemeLayout;
 	    pluginId?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ThemeContribution(source);
 	    }
@@ -1651,11 +1655,11 @@ export namespace plugin {
 	    pluginApi?: string;
 	    uiApi?: string;
 	    bridgeApi?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Engines(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this["reims-go"] = source["reims-go"];
@@ -1963,6 +1967,50 @@ export namespace plugin {
 	        this.pluginId = source["pluginId"];
 	    }
 	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImageSourceContribution {
+	    id: string;
+	    title: LocalizedText;
+	    description?: LocalizedText;
+	    order?: number;
+	    entry?: string;
+	    height?: number;
+	    native?: string;
+	    pluginId?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ImageSourceContribution(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.description = this.convertValues(source["description"], LocalizedText);
+	        this.order = source["order"];
+	        this.entry = source["entry"];
+	        this.height = source["height"];
+	        this.native = source["native"];
+	        this.pluginId = source["pluginId"];
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;

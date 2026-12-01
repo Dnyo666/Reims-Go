@@ -59,7 +59,11 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
     } catch (err) {
       setError(parseAppError(err))
       // 失败后读取实际状态；回滚未完成时保留修复入口。
-      try { setState(await api.GetVMNetworkSettings(name)) } catch { /* 保留首个错误 */ }
+      try {
+        setState(await api.GetVMNetworkSettings(name))
+      } catch (refreshError) {
+        console.warn('[network] refresh settings after apply failure:', refreshError)
+      }
     } finally {
       setBusy(false)
       onBusy(false)

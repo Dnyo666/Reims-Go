@@ -1,11 +1,11 @@
 {
   "name": "reims-go-frontend",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test scripts/test-i18n.mjs scripts/test-macos-boundary.mjs",
+    "test": "node --test scripts/test-i18n.mjs scripts/test-macos-boundary.mjs scripts/test-no-empty-catch.mjs",
     "build": "tsc --noEmit && vite build && node scripts/check-ui-contract.mjs",
     "preview": "vite preview"
   },
