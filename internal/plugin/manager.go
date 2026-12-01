@@ -48,12 +48,12 @@ type ActiveThemePayload struct {
 // Manager coordinates Registry, StateStore, package installation, safe mode,
 // settings, themes, AssetServer, Broker, and L3 Sidecar supervisors.
 type Manager struct {
-	opts     ManagerOptions
-	layout   PluginsLayout
-	store    *StateStore
-	registry *Registry
-	broker   *Broker
-	assets   *AssetServer
+	opts       ManagerOptions
+	layout     PluginsLayout
+	store      *StateStore
+	registry   *Registry
+	broker     *Broker
+	assets     *AssetServer
 
 	mu            sync.RWMutex
 	state         *StateFile
@@ -113,12 +113,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Registry() *Registry   { return m.registry }
-func (m *Manager) Broker() *Broker       { return m.broker }
-func (m *Manager) Assets() *AssetServer  { return m.assets }
-func (m *Manager) Layout() PluginsLayout { return m.layout }
-func (m *Manager) SafeMode() bool        { return m.safeMode }
-func (m *Manager) CrashDetected() bool   { return m.crashDetected }
+func (m *Manager) Registry() *Registry       { return m.registry }
+func (m *Manager) Broker() *Broker           { return m.broker }
+func (m *Manager) Assets() *AssetServer      { return m.assets }
+func (m *Manager) Layout() PluginsLayout     { return m.layout }
+func (m *Manager) SafeMode() bool            { return m.safeMode }
+func (m *Manager) CrashDetected() bool       { return m.crashDetected }
 
 // DesiredFor returns whether pluginID should be enabled according to state.json,
 // falling back to defaultEnabled if no saved record exists.

@@ -11,13 +11,13 @@ import (
 )
 
 const (
-	vkSuccess                 = 0
-	vkIncomplete              = 5
-	vkErrorIncompatibleDriver = -9
-	vkStructureTypeAppInfo    = 0
-	vkStructureTypeInstCreate = 1
-	vkAPIVersion10            = (1 << 22)
-	vkAPIVersion13            = (1 << 22) | (3 << 12)
+	vkSuccess                  = 0
+	vkIncomplete               = 5
+	vkErrorIncompatibleDriver  = -9
+	vkStructureTypeAppInfo     = 0
+	vkStructureTypeInstCreate  = 1
+	vkAPIVersion10             = (1 << 22)
+	vkAPIVersion13             = (1 << 22) | (3 << 12)
 )
 
 // vkApplicationInfo matches VkApplicationInfo on x86-64 Windows (48 bytes).

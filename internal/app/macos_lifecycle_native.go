@@ -14,6 +14,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -195,6 +197,11 @@ func stripLegacyManagedExtraArgs(extraArgs string) string {
 func (a *App) startVMLegacy(name string) error {
 	a.networkMu.Lock()
 	defer a.networkMu.Unlock()
+	release, err := packetbridge.AcquireVMStart()
+	if err != nil {
+		return networkmsg.Localize(err, a.locale())
+	}
+	defer release()
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}

@@ -7,11 +7,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 // PacketBridgeID 是管理器主联网通道，区别于 Guest Tools 的专用管理通道。
 const PacketBridgeID = "reimsbridge0"
+
+func networkError(key string, cause error) *i18n.CodedError {
+	return i18n.NewCodedError(i18n.EnUS, "E_NETWORK_"+strings.ToUpper(key), "network.err."+key, nil, cause)
+}
 
 // ShellArgs 按上游 shlex 规则拆分参数，也支持 command 输出的注释与续行。
 // 完整命令可能包含 OSK，调用方不得记录输入或错误参数。
@@ -74,13 +78,13 @@ func ShellArgs(s string) ([]string, error) {
 			continue
 		}
 		if c == '\\' && i == len(s)-1 {
-			return nil, networkmsg.Error("args_escape", nil)
+			return nil, networkError("args_escape", nil)
 		}
 		word.WriteByte(c)
 		started = true
 	}
 	if quote != 0 {
-		return nil, networkmsg.Error("args_quote", nil)
+		return nil, networkError("args_quote", nil)
 	}
 	flush()
 	return args, nil
@@ -144,21 +148,21 @@ func findMainNetwork(args []string) (mainNetwork, error) {
 		}
 		for _, option := range []string{"-nic", "-net", "-readconfig"} {
 			if arg == option || strings.HasPrefix(arg, option+"=") {
-				return n, networkmsg.Error("args_entry", nil)
+				return n, networkError("args_entry", nil)
 			}
 		}
 		if strings.HasPrefix(arg, "-netdev=") || strings.HasPrefix(arg, "-device=") {
-			return n, networkmsg.Error("args_separate", nil)
+			return n, networkError("args_separate", nil)
 		}
 		if arg != "-netdev" && arg != "-device" {
 			continue
 		}
 		if i+1 >= len(args) {
-			return n, networkmsg.Error("args_value", nil)
+			return n, networkError("args_value", nil)
 		}
 		value := args[i+1]
 		if qemuField(value, "id") == "\x00duplicate" || qemuField(value, "netdev") == "\x00duplicate" {
-			return n, networkmsg.Error("args_duplicate_field", nil)
+			return n, networkError("args_duplicate_field", nil)
 		}
 		if arg == "-netdev" && isMainNetworkID(qemuField(value, "id")) {
 			n.backend = value
@@ -170,7 +174,7 @@ func findMainNetwork(args []string) (mainNetwork, error) {
 		}
 	}
 	if n.backends > 1 || n.devices > 1 {
-		return n, networkmsg.Error("args_duplicate_main", nil)
+		return n, networkError("args_duplicate_main", nil)
 	}
 	return n, nil
 }
@@ -200,7 +204,7 @@ func NetworkMode(enabled bool, extra string) string {
 // BuildNetworkExtra 只替换 net0；保留其他网卡、设备与用户参数。
 func BuildNetworkExtra(extra, mode string) (string, error) {
 	if mode != "nat" && mode != "off" {
-		return "", networkmsg.Error("mode_invalid", nil)
+		return "", networkError("mode_invalid", nil)
 	}
 	args, err := cleanMainNetwork(StripGuestToolsNetworkArgs(extra))
 	if err != nil {
@@ -229,7 +233,7 @@ func cleanMainNetwork(extra string) ([]string, error) {
 			}
 			if arg == "-set" && strings.HasPrefix(value, "netdev.net0.") {
 				if value != "netdev.net0.ipv6=on" && value != "netdev.net0.ipv6=off" {
-					return nil, networkmsg.Error("args_custom_override", nil)
+					return nil, networkError("args_custom_override", nil)
 				}
 				i++
 				continue
@@ -244,7 +248,7 @@ func cleanMainNetwork(extra string) ([]string, error) {
 func (c *Client) CommandText(ctx context.Context, name string) (string, error) {
 	var out, stderr bytes.Buffer
 	if err := c.run(ctx, &out, &stderr, "command", name); err != nil {
-		return "", networkmsg.Error("args_generated_read", nil)
+		return "", networkError("args_generated_read", nil)
 	}
 	return out.String(), nil
 }
@@ -269,7 +273,7 @@ func VerifyNetworkCommand(command, mode string) error {
 			return nil
 		}
 	}
-	return networkmsg.Error("args_generated_mismatch", nil)
+	return networkError("args_generated_mismatch", nil)
 }
 
 func packetBackendPort(backend string) int {
@@ -306,14 +310,14 @@ func MainNetworkMAC(command string) (string, error) {
 	}
 	value := qemuField(main.device, "mac")
 	if value == "" || value == "\x00duplicate" {
-		return "", networkmsg.Error("args_mac_missing", nil)
+		return "", networkError("args_mac_missing", nil)
 	}
 	return value, nil
 }
 
 func BuildPacketBridgeExtra(extra, generated string, port int) (string, error) {
 	if port < 1 || port > 65535 {
-		return "", networkmsg.Error("packet_port", nil)
+		return "", networkError("packet_port", nil)
 	}
 	args, err := cleanMainNetwork(extra)
 	if err != nil {
@@ -328,7 +332,7 @@ func BuildPacketBridgeExtra(extra, generated string, port int) (string, error) {
 		return "", err
 	}
 	if actual.backends != 1 || actual.devices != 1 {
-		return "", networkmsg.Error("args_main_unknown", nil)
+		return "", networkError("args_main_unknown", nil)
 	}
 	args = append(args, "-netdev", fmt.Sprintf("stream,id=%s,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=%d,reconnect-ms=1000", PacketBridgeID, port), "-device", setQEMUField(actual.device, "netdev", PacketBridgeID))
 	return JoinShellArgs(args), nil

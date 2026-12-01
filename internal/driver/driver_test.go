@@ -16,26 +16,22 @@ type fakeDriver struct {
 	vms []VMInfo
 }
 
-func (f *fakeDriver) ID() string                             { return f.id }
-func (f *fakeDriver) DisplayName() plugin.LocalizedText      { return plugin.LocalizedText{EnUS: f.id} }
-func (f *fakeDriver) RuntimeKind() string                    { return "qemu-ovmf" }
-func (f *fakeDriver) RuntimeAPIRange() string                { return "^1.0.0" }
-func (f *fakeDriver) Capabilities() []string                 { return []string{CapCloudInit, CapSSH} }
-func (f *fakeDriver) CreateSchema() *plugin.SettingsSchema   { return nil }
-func (f *fakeDriver) SettingsSchema() *plugin.SettingsSchema { return nil }
-func (f *fakeDriver) List(context.Context) ([]VMInfo, error) { return f.vms, nil }
-func (f *fakeDriver) Show(_ context.Context, n string) (VMInfo, error) {
-	return VMInfo{Name: n, DriverID: f.id}, nil
-}
-func (f *fakeDriver) ValidateCreate(context.Context, CreateRequest) []ValidationIssue   { return nil }
-func (f *fakeDriver) Create(context.Context, CreateRequest, io.Writer, io.Writer) error { return nil }
-func (f *fakeDriver) ValidateSet(context.Context, SetRequest) []ValidationIssue         { return nil }
-func (f *fakeDriver) Set(context.Context, SetRequest, io.Writer, io.Writer) error       { return nil }
-func (f *fakeDriver) Start(context.Context, StartRequest) (StartResult, error) {
-	return StartResult{}, nil
-}
-func (f *fakeDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error   { return nil }
-func (f *fakeDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error { return nil }
+func (f *fakeDriver) ID() string                                                            { return f.id }
+func (f *fakeDriver) DisplayName() plugin.LocalizedText                                     { return plugin.LocalizedText{EnUS: f.id} }
+func (f *fakeDriver) RuntimeKind() string                                                   { return "qemu-ovmf" }
+func (f *fakeDriver) RuntimeAPIRange() string                                               { return "^1.0.0" }
+func (f *fakeDriver) Capabilities() []string                                                { return []string{CapCloudInit, CapSSH} }
+func (f *fakeDriver) CreateSchema() *plugin.SettingsSchema                                  { return nil }
+func (f *fakeDriver) SettingsSchema() *plugin.SettingsSchema                                { return nil }
+func (f *fakeDriver) List(context.Context) ([]VMInfo, error)                                { return f.vms, nil }
+func (f *fakeDriver) Show(_ context.Context, n string) (VMInfo, error)                      { return VMInfo{Name: n, DriverID: f.id}, nil }
+func (f *fakeDriver) ValidateCreate(context.Context, CreateRequest) []ValidationIssue       { return nil }
+func (f *fakeDriver) Create(context.Context, CreateRequest, io.Writer, io.Writer) error     { return nil }
+func (f *fakeDriver) ValidateSet(context.Context, SetRequest) []ValidationIssue             { return nil }
+func (f *fakeDriver) Set(context.Context, SetRequest, io.Writer, io.Writer) error           { return nil }
+func (f *fakeDriver) Start(context.Context, StartRequest) (StartResult, error)               { return StartResult{}, nil }
+func (f *fakeDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error        { return nil }
+func (f *fakeDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error      { return nil }
 
 func TestOwnerMarkerZeroMigrationAndRouterUnavailable(t *testing.T) {
 	vmRoot := t.TempDir()

@@ -14,12 +14,12 @@ import (
 )
 
 type testDriver struct {
-	id                                 string
-	vms                                []driver.VMInfo
-	starts, stops, sets                int
-	suspends, resumes, discardSuspends int
-	lastResumeEnv                      []string
-	storageCalls                       []string
+	id                                     string
+	vms                                    []driver.VMInfo
+	starts, stops, sets                    int
+	suspends, resumes, discardSuspends     int
+	lastResumeEnv                          []string
+	storageCalls                           []string
 }
 
 func (d *testDriver) ID() string                                    { return d.id }

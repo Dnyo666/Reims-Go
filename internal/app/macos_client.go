@@ -1,13 +1,23 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -46,4 +56,255 @@ func enrichMacOSVMListStates(vms []driver.VMListItem) {
 			vms[i].State = "suspended"
 		}
 	}
+}
+
+// prepareManagedVMNetwork 由所属驱动在持有虚拟机操作锁时调用。
+func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) error {
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	d, err := c.Show(ctx, name)
+	if err != nil {
+		return err
+	}
+	if resume {
+		return a.restoreVMNetworkChannels(c, d)
+	}
+	return a.prepareVMNetwork(c, d)
+}
+
+func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs ...string) error {
+	if packetbridge.Available() == nil {
+		return nil
+	}
+	release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
+	if err != nil {
+		return err
+	}
+	defer release()
+	checkIdle := func() error {
+		running, err := a.networkRunningVMs(ctx, c)
+		if err != nil {
+			return err
+		}
+		if len(running) > 0 {
+			return networkmsg.Error("all_stop_first", nil, "names", strings.Join(running, ", "))
+		}
+		return nil
+	}
+	if err := checkIdle(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	root := a.cfg.DataRoot
+	a.mu.Unlock()
+	return packetbridge.EnsureInstalled(ctx, filepath.Join(root, "cache"), checkIdle, func(key string) { a.emitLog("network", networkmsg.Text(a.locale(), key)) })
+}
+
+// 恢复挂起虚拟机仅重开已保存的宿主通道，不修改封存的设备参数。
+func (a *App) restoreVMNetworkChannels(c *reims.Client, d reims.VMDetail) (err error) {
+	defer a.localizeNetworkError(&err)
+	if d.NetworkMode != "bridge" {
+		return nil
+	}
+	record, err := readNetworkRecord(d.Directory)
+	if err != nil {
+		return err
+	}
+	if err := a.preparePacketNetwork(a.baseCtx(), c, d, record); err != nil {
+		return err
+	}
+	if cfg, ok := guesttools.ReadVMConfig(d.Directory); ok && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 && a.guestToolsEnabled() {
+		srv, _, err := a.ensureGuestToolsBridge()
+		if err != nil {
+			return err
+		}
+		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
+			return err
+		}
+		srv.RegisterVM(validatedDriveConfig(cfg))
+	}
+	return nil
+}
+
+// InstallNpcap 供网络设置及新建向导使用，与自动准备共享相同的关机检查。
+func (a *App) InstallNpcap() (err error) {
+	defer a.localizeNetworkError(&err)
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Minute)
+	defer cancel()
+	return a.ensureNpcap(ctx, c)
+}
+
+// 整组网络操作与 GUI、CLI 共用虚拟机锁；调用方已持有的锁由调用方释放。
+func lockNetworkVMs(ctx context.Context, c networkControlClient, heldDirs ...string) (func(), []string, error) {
+	key := func(dir string) string { return strings.ToLower(filepath.Clean(dir)) }
+	held := make(map[string]bool, len(heldDirs))
+	for _, dir := range heldDirs {
+		held[key(dir)] = true
+	}
+	var releases []func()
+	release := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	dirs := make(map[string]string, len(list))
+	lockedDirs := append([]string(nil), heldDirs...)
+	for _, item := range list {
+		d, err := c.Show(ctx, item.Name)
+		if err == nil && strings.TrimSpace(d.Directory) == "" {
+			err = networkmsg.Error("directory_missing", nil)
+		}
+		if err == nil && !held[key(d.Directory)] {
+			var unlock func()
+			unlock, err = reims.LockVMOperation(d.Directory)
+			if err == nil {
+				releases = append(releases, unlock)
+				held[key(d.Directory)] = true
+				lockedDirs = append(lockedDirs, d.Directory)
+			}
+		}
+		if err != nil {
+			release()
+			return nil, nil, networkmsg.Error("vm_lock", err, "name", item.Name)
+		}
+		dirs[item.Name] = key(d.Directory)
+	}
+	// 加锁后重新核对身份，避免外部操作在初次读取与取得锁之间移动虚拟机。
+	current, err := c.List(ctx)
+	if err == nil && len(current) != len(list) {
+		err = networkmsg.Error("vm_list_changed", nil)
+	}
+	if err == nil {
+		for _, item := range current {
+			d, readErr := c.Show(ctx, item.Name)
+			if readErr != nil {
+				err = readErr
+				break
+			}
+			if dirs[item.Name] != key(d.Directory) {
+				err = networkmsg.Error("vm_directory_changed", nil, "name", item.Name)
+				break
+			}
+		}
+	}
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return release, lockedDirs, nil
+}
+
+type networkControlClient interface {
+	List(context.Context) ([]reims.VMListItem, error)
+	Show(context.Context, string) (reims.VMDetail, error)
+	CommandText(context.Context, string) (string, error)
+	Set(context.Context, reims.SetOpts, io.Writer, io.Writer) error
+}
+
+type VMNetworkPlan struct {
+	NpcapInstalled bool     `json:"npcap_installed"`
+	RunningVMs     []string `json:"running_vms"`
+}
+
+func adapterGUIDKey(guid string) string {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(guid), "{}"))
+}
+
+func networkVMRunning(item reims.VMListItem, detail reims.VMDetail, transition string) bool {
+	active := func(state string) bool {
+		return slices.Contains([]string{"running", "starting", "stopping", "paused", "suspended", "suspending", "resuming"}, state)
+	}
+	return transition != "" || active(item.State) || active(detail.State) || (item.PID != nil && *item.PID > 0) || (detail.Directory != "" && reims.HasSuspendState(detail.Directory))
+}
+
+// 安装驱动前核对所有虚拟机；切换单台网络无需中断其他虚拟机。
+func (a *App) networkRunningVMs(ctx context.Context, c networkControlClient) ([]string, error) {
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	a.mu.Unlock()
+	if svc != nil {
+		list, err := svc.List(ctx)
+		if err != nil {
+			return nil, networkmsg.Error("vm_list_check", err)
+		}
+		running := []string{}
+		a.mu.Lock()
+		for _, vm := range list {
+			if networkVMRunning(reims.VMListItem{State: vm.State, PID: vm.PID}, reims.VMDetail{Directory: vm.Directory}, a.transitions[vm.Ref().Key()]) {
+				running = append(running, vm.Name)
+			}
+		}
+		a.mu.Unlock()
+		sort.Strings(running)
+		return running, nil
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return nil, networkmsg.Error("vm_list_check", err)
+	}
+	a.mu.Lock()
+	transitions := make(map[string]string, len(a.transitions))
+	for name, value := range a.transitions {
+		transitions[name] = value
+	}
+	a.mu.Unlock()
+	running := make([]string, 0)
+	for _, item := range list {
+		detail, err := c.Show(ctx, item.Name)
+		if err != nil {
+			return nil, networkmsg.Error("vm_network_check", err, "name", item.Name)
+		}
+		if networkVMRunning(item, detail, transitions[vmKey(item.Name)]) {
+			running = append(running, item.Name)
+		}
+	}
+	sort.Strings(running)
+	return running, nil
+}
+
+func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan, err error) {
+	defer a.localizeNetworkError(&err)
+	if mode != "bridge" && mode != "nat" && mode != "off" {
+		return result, networkmsg.Error("mode_invalid", nil)
+	}
+	if name == "" {
+		return result, networkmsg.Error("vm_name_missing", nil)
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
+	defer cancel()
+	if mode == "bridge" {
+		adapters, err := packetbridge.ListAdapters(ctx)
+		if err != nil {
+			return result, err
+		}
+		if _, err := selectPacketUplink(adapters, uplink); err != nil {
+			return result, err
+		}
+	}
+	c, err := a.client()
+	if err != nil {
+		return result, err
+	}
+	result.NpcapInstalled = packetbridge.Available() == nil
+	result.RunningVMs = []string{}
+	if !result.NpcapInstalled {
+		result.RunningVMs, err = a.networkRunningVMs(ctx, c)
+	}
+	return result, err
 }

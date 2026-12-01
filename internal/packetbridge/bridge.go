@@ -21,6 +21,8 @@ type Config struct {
 	AdapterIndex int
 	GuestMAC     string
 	Port         int
+	VMDir        string
+	QEMUPath     string
 }
 type Bridge struct {
 	cfg            Config
@@ -64,6 +66,9 @@ func CheckAdapter(guid string, index int) error {
 }
 
 func Open(cfg Config) (*Bridge, error) {
+	if cfg.VMDir == "" || cfg.QEMUPath == "" {
+		return nil, networkmsg.Error("packet_peer", nil)
+	}
 	guest, err := net.ParseMAC(cfg.GuestMAC)
 	if err != nil || len(guest) != 6 || guest[0]&1 != 0 {
 		return nil, networkmsg.Error("mac_invalid", nil)
@@ -149,27 +154,49 @@ func (b *Bridge) Close() {
 
 func (b *Bridge) accept() {
 	defer b.wg.Done()
+	pending := make(chan struct{}, 16)
 	for {
 		conn, err := b.listener.Accept()
 		if err != nil {
 			return
 		}
-		b.mu.Lock()
-		if b.closed {
-			b.mu.Unlock()
+		select {
+		case pending <- struct{}{}:
+			b.wg.Add(1)
+			go func() {
+				defer b.wg.Done()
+				defer func() { <-pending }()
+				b.serveGuest(conn)
+			}()
+		default:
 			conn.Close()
-			return
 		}
-		b.conn = conn
-		b.mu.Unlock()
-		b.readGuest(conn)
-		b.mu.Lock()
-		if b.conn == conn {
-			b.conn = nil
-		}
-		b.mu.Unlock()
-		conn.Close()
 	}
+}
+
+func (b *Bridge) serveGuest(conn net.Conn) {
+	defer conn.Close()
+	stop := context.AfterFunc(b.ctx, func() { conn.Close() })
+	defer stop()
+	ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+	defer cancel()
+	// 鉴权前不读取帧，也不把连接发布为就绪；其他进程不能占住接收循环。
+	if err := authorizePeer(ctx, conn, b.cfg); err != nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed || b.conn != nil {
+		b.mu.Unlock()
+		return
+	}
+	b.conn = conn
+	b.mu.Unlock()
+	b.readGuest(conn)
+	b.mu.Lock()
+	if b.conn == conn {
+		b.conn = nil
+	}
+	b.mu.Unlock()
 }
 
 func (b *Bridge) readGuest(conn net.Conn) {

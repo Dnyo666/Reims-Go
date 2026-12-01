@@ -8,6 +8,8 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -121,6 +123,11 @@ func (a *App) StartVMWithDriver(driverID, name string) error {
 	}
 	a.networkMu.Lock()
 	defer a.networkMu.Unlock()
+	release, err := packetbridge.AcquireVMStart()
+	if err != nil {
+		return networkmsg.Localize(err, a.locale())
+	}
+	defer release()
 	key := ref.Key()
 	detail := vm
 	a.mu.Lock()

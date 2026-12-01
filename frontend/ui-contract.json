@@ -1,5 +1,5 @@
 {
-  "uiApi": "1.0.0",
+  "uiApi": "2.0.0",
   "tokens": [
     "--font-sans",
     "--font-cjk",

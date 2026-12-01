@@ -36,10 +36,13 @@ type installerShellInfo struct {
 	Process                           windows.Handle
 }
 
-// 句柄由 installMu 保护；超时后保留，重试只等待同一安装程序，避免重复启动。
+// 句柄由 installMu 保护；调用方取消后后台继续等待同一安装程序。
 var installerProcess windows.Handle
 
 func runInstaller(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if installerProcess == 0 {
 		verb, _ := windows.UTF16PtrFromString("runas")
 		file, _ := windows.UTF16PtrFromString(path)
@@ -60,9 +63,7 @@ func runInstaller(ctx context.Context, path string) error {
 		if status == windows.WAIT_OBJECT_0 {
 			break
 		}
-		if ctx.Err() != nil {
-			return networkmsg.Error("npcap_install_pending", nil)
-		}
+		// 调用方可取消等待，但后台必须等到安装进程退出才能释放启动限制。
 	}
 	var code uint32
 	err := windows.GetExitCodeProcess(installerProcess, &code)

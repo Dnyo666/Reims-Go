@@ -268,7 +268,7 @@ func TestTransactionalInstallSigningRedlinesAndThemeDoctor(t *testing.T) {
 
 	// 4. Market redline: reject Apple .ipsw inside zip.
 	redlineZip := makePluginZip(t, map[string][]byte{
-		"plugin.json":    manifestJSON,
+		"plugin.json":   manifestJSON,
 		"Universal.ipsw": []byte("nope"),
 	}, nil, false)
 	if _, err := mgr.InstallLocalArchive(context.Background(), redlineZip, plugin.PackageInstallOptions{}); err == nil {

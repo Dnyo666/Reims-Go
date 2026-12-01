@@ -30,6 +30,9 @@ func TestParseWindowArgs(t *testing.T) {
 		{[]string{"--background", "--wait-pid=7"}, WindowArgs{Background: true, WaitPID: 7}, true},
 		{[]string{"--wait-pid=0"}, WindowArgs{}, false},
 		{[]string{"--wait-pid=abc"}, WindowArgs{}, false},
+		{[]string{"--background", "--resume-vm=m0", "--start-result=result.json"}, WindowArgs{Background: true, ResumeVM: "m0", StartResult: "result.json"}, true},
+		{[]string{"--resume-vm="}, WindowArgs{}, false},
+		{[]string{"--resume-vm=m0", "--start-vm=m0"}, WindowArgs{ResumeVM: "m0", StartVM: "m0"}, false},
 	}
 	for _, c := range cases {
 		got, ok := ParseWindowArgs(c.args)
@@ -54,6 +57,13 @@ func TestWindowArgsRoundTrip(t *testing.T) {
 	got, ok := ParseWindowArgs(w.Args())
 	if !ok || got != w {
 		t.Fatalf("round trip = %+v, %v", got, ok)
+	}
+}
+
+func TestResumeWindowArgsRoundTrip(t *testing.T) {
+	w := WindowArgs{Background: true, ResumeVM: "mac os", StartResult: "cli-start-42.json"}
+	if got, ok := ParseWindowArgs(w.Args()); !ok || got != w {
+		t.Fatalf("恢复请求往返解析 = %+v, %v", got, ok)
 	}
 }
 

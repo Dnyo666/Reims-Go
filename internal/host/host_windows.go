@@ -38,11 +38,11 @@ var (
 )
 
 const (
-	hkeyLocalMachine               = 0x80000002
-	keyRead                        = 0x20019
-	regSZ                          = 1
-	regExpandSZ                    = 2
-	regMultiSZ                     = 7
+	hkeyLocalMachine        = 0x80000002
+	keyRead                 = 0x20019
+	regSZ                   = 1
+	regExpandSZ             = 2
+	regMultiSZ              = 7
 	processSetInformation          = 0x0200
 	processQueryLimitedInformation = 0x1000
 	processPowerThrottlingClass    = 4
