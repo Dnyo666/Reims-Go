@@ -26,7 +26,7 @@ type macosImporter struct {
 // source or test files) stops, so the list can only shrink.
 var macosImporters = map[string]macosImporter{
 	"internal/app":            {test: true, why: "GUI composition root tests may exercise native macOS flows"},
-	"internal/datamigrate":    {src: true, test: true, why: "data layout v2 invokes and verifies the macOS-owned state and ledger migration"},
+	"internal/datamigrate":    {src: true, test: true, why: "data layout v3 invokes and verifies the macOS-owned state and ledger migration"},
 	"internal/plugin/builtin": {src: true, why: "host Guest Tools bridge still uses reims argument helpers; guest registration moved to internal/macos/guest"},
 	"internal/guesttools":     {src: true, test: true, why: "mixed: host transport and clipboard next to the macOS guest agent image"},
 	"internal/plugin":         {test: true, why: "sidecar manager test builds a reims-ctl stand-in"},

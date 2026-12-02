@@ -85,10 +85,10 @@ type RegisteredDownloader struct {
 	Provider     downloader.Provider
 }
 
-// Registry is the single unified extension-point and lifecycle kernel for both
-// compiled-in builtins and external/bundled plugins (§3.1, §4.1, §4.2).
+// Registry is the unified extension-point and lifecycle kernel for both
+// compiled-in builtins and external/bundled plugins.
 type Registry struct {
-	reconcileMu sync.Mutex // serializes Reconcile passes (M7)
+	reconcileMu sync.Mutex // serializes Reconcile passes
 	mu          sync.RWMutex
 
 	entries      map[string]*pluginEntry
@@ -99,7 +99,7 @@ type Registry struct {
 	logger       func(source, line string)
 	localeFn     func() i18n.Locale
 
-	// Extension point tables (§4.2).
+	// Extension point tables.
 	themes         map[string]ThemeContribution
 	activeThemeID  string
 	uiScripts      map[string]UIScriptContribution
@@ -227,8 +227,8 @@ func (r *Registry) Register(def PluginDef) error {
 	var oldScope *Scope
 	r.mu.Lock()
 	if existing, ok := r.entries[def.Manifest.ID]; ok {
-		// If upgrading an already-active plugin, mark for reload by tearing down
-		// the old scope so Reconcile activates the new definition cleanly (M7).
+		// If upgrading an already-active plugin, tear down the old scope so
+		// Reconcile activates the new definition cleanly.
 		if existing.scope != nil && (existing.def.Manifest.Version != def.Manifest.Version || existing.def.InstallDir != def.InstallDir || existing.def.EntryHash != def.EntryHash) {
 			oldScope = existing.scope
 			existing.scope = nil
@@ -299,7 +299,7 @@ func (r *Registry) SetDesired(ctx context.Context, id string, enabled bool) erro
 	}
 	e.def.Desired = enabled
 	if enabled {
-		// Allow retrying a previously failed plugin on explicit re-enable (M7).
+		// Allow retrying a previously failed plugin on explicit re-enable.
 		if e.state == StateFailed {
 			e.state = StateOff
 		}
@@ -322,7 +322,7 @@ func (r *Registry) checkNotInUse(id string) error {
 	}
 	inUse, reason, err := checker(id)
 	if err != nil {
-		// Fail-closed per §4.1: query failure treated as in-use.
+		// Fail-closed: query failure is treated as in-use.
 		return fmt.Errorf("cannot verify whether plugin %q is in use (treated as in use): %w", id, err)
 	}
 	if inUse {
@@ -356,7 +356,7 @@ func (r *Registry) checkNotBusy(id string) error {
 }
 
 // Reconcile brings active plugins into convergence with desired state and
-// service dependency graph using close-then-open fixed-point iteration (§4.1).
+// service dependency graph using close-then-open fixed-point iteration.
 func (r *Registry) Reconcile(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -364,9 +364,8 @@ func (r *Registry) Reconcile(ctx context.Context) {
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
 
-	// Phase 1: Close-first fixed point.
 	// Dispose leaves first (plugins that no other active plugin depends on) so
-	// dependent consumers always unload BEFORE their service providers (M7, §4.1).
+	// dependent consumers always unload before their service providers.
 	for {
 		var toDispose []*pluginEntry
 		r.mu.RLock()
@@ -410,7 +409,6 @@ func (r *Registry) Reconcile(ctx context.Context) {
 		}
 	}
 
-	// Phase 2: Open-next fixed point.
 	// Activate desired plugins whose pluginApi and required services are satisfied.
 	for {
 		var candidates []*pluginEntry
@@ -616,7 +614,7 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		rules := append([]RuleHook(nil), m.Contributes.RuleHooks...)
 		r.registerRuleHooks(sc, pid, rules)
 	}
-	// Register declarative services declared in external Manifest.Provides (M7).
+	// Register declarative services declared in external Manifest.Provides.
 	for _, pr := range m.Provides {
 		if pr.Service == "" {
 			continue
@@ -631,7 +629,7 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	}
 }
 
-// PluginHasPermission reports whether pluginID declares perm (M2).
+// PluginHasPermission reports whether pluginID declares perm.
 func (r *Registry) PluginHasPermission(pluginID, perm string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -647,7 +645,7 @@ func (r *Registry) PluginHasPermission(pluginID, perm string) bool {
 	return false
 }
 
-// MarkDegraded marks an active plugin as degraded with a reason (§4.3).
+// MarkDegraded marks an active plugin as degraded with a reason.
 func (r *Registry) MarkDegraded(pluginID, reason string) {
 	r.mu.Lock()
 	if e, ok := r.entries[pluginID]; ok && (e.state == StateActive || e.state == StateDegraded) {

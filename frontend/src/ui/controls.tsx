@@ -71,7 +71,7 @@ interface IconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElem
   tipSide?: TipProps['side']
 }
 
-/** Icon-only button: always carries a tooltip and an accessible name (§4.5). */
+/** Icon-only button: always carries a tooltip and an accessible name. */
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
   ({ label, shortcut, icon, busy, small, disabled, className, tipSide, ...rest }, ref) => (
     <Tip label={label} shortcut={shortcut} side={tipSide}>

@@ -209,9 +209,9 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, stderr i
 }
 
 // StartWithCompat checks the configured Vulkan ICD before starting a VM and
-// automatically recovers once if QEMU aborts
-// with the WHPX nested-virtualization property error (hr=80370302) by writing
-// `-machine kernel-irqchip=off` via `reims-ctl set` (D3) and retrying start.
+// automatically recovers once if QEMU aborts with the WHPX nested-virtualization
+// property error (hr=80370302) by setting `-machine kernel-irqchip=off` via
+// `reims-ctl set` and retrying start.
 func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stderr io.Writer, onNote func(string)) error {
 	if err := c.reconcileStaleGPUICD(ctx, name, stderr, onNote); err != nil {
 		return err

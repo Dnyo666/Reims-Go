@@ -548,13 +548,9 @@ func currentPlatformTag() string {
 	return runtime.GOOS + "-" + arch
 }
 
-// InstallArchive transactionally verifies and installs a plugin .zip package (§9):
-// 1. Extract into plugins/tmp/<stage> (rejecting zip-slip and market redline files)
-// 2. Parse & validate plugin.json (engines, platforms, permissions, id/version anti-swap)
-// 3. Verify SHA256SUMS covers every extracted file with matching hashes
-// 4. Verify optional ed25519 signature over SHA256SUMS to derive TrustLevel
-// 5. Atomically rename stage dir into plugins/pkgs/<id>/<version>
-// Any error removes stage dir and leaves existing pkgs/ and state.json untouched.
+// InstallArchive transactionally validates, verifies checksums/signatures, and
+// atomically installs a plugin .zip archive into plugins/pkgs/<id>/<version>.
+// Any failure removes the staging directory without altering existing state.
 func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstallOptions) (*InstalledPackage, error) {
 	if err := os.MkdirAll(layout.TmpDir(), 0o755); err != nil {
 		return nil, err
@@ -573,7 +569,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 	if err := extractPluginZip(archivePath, stageDir); err != nil {
 		return nil, err
 	}
-	// Enforce market redlines on extracted content.
 	if err := checkMarketRedlines(stageDir); err != nil {
 		return nil, err
 	}
@@ -597,7 +592,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, err
 	}
 
-	// Verify SHA256SUMS.
 	sumsPath := filepath.Join(stageDir, "SHA256SUMS")
 	sumsRaw, err := os.ReadFile(sumsPath)
 	if err != nil {
@@ -607,7 +601,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, err
 	}
 
-	// Verify optional ed25519 signature over SHA256SUMS.
 	trust := TrustCommunity
 	sigPath := filepath.Join(stageDir, "SHA256SUMS.sig")
 	if sigRaw, sigErr := os.ReadFile(sigPath); sigErr == nil {
@@ -672,7 +665,7 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, fmt.Errorf("plugin package blocked by static security gate: %s", strings.Join(reasons, "; "))
 	}
 
-	// Atomic activation into pkgs/<id>/<version> with path-traversal guard (B3).
+	// Atomically activate into pkgs/<id>/<version> after path-traversal validation.
 	finalDir, err := safeJoin(layout.PkgsDir(), m.ID+"/"+m.Version)
 	if err != nil {
 		return nil, fmt.Errorf("invalid plugin install target: %w", err)

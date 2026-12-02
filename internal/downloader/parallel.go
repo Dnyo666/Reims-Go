@@ -196,7 +196,6 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		return err
 	}
 
-	// 1. Resolve chunk plan (prefer Apple CNKL chunklist when provided).
 	var (
 		chunks    []ChunkSpec
 		totalSize int64
@@ -239,7 +238,6 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		chunks = splitEqualChunks(totalSize, opts.ChunkSize)
 	}
 
-	// 2. Open target file (preserving existing contents when resuming or writing into a region).
 	flags := os.O_CREATE | os.O_RDWR
 	if !req.Resume && req.DestOffset == 0 {
 		flags |= os.O_TRUNC
@@ -257,7 +255,6 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		}
 	}
 
-	// 3. Determine already-completed chunks for instant resume.
 	doneMask := make([]bool, len(chunks))
 	if req.Resume {
 		if loaded := loadResumeState(req.DestPath, req.URL, req.DestOffset, totalSize, len(chunks)); loaded != nil {
@@ -295,7 +292,6 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		return nil
 	}
 
-	// 4. Dynamic worker pool with live byte counter & sliding-window speed meter.
 	var (
 		inflightBytes atomic.Int64
 		maskMu        sync.Mutex

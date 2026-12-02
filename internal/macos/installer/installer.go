@@ -69,9 +69,8 @@ func Dir(cfg *config.Config) string {
 	return filepath.Join(cfg.XDGDataDir(), "reims-ctl", "installers")
 }
 
-// Release is one offline installer Apple offers, as
-// `reims-util --json offline-installer list` reports it (measured 2026-11-28
-// with reims-util 0.1.0 from runtime 3731afd).
+// Release is one offline installer Apple offers, as reported by
+// `reims-util --json offline-installer list`.
 type Release struct {
 	Product      string `json:"product"`
 	Title        string `json:"title"`   // "macOS Tahoe"

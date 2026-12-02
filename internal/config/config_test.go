@@ -19,6 +19,7 @@ func isolate(t *testing.T) (legacy string) {
 		t.Setenv("HOME", cfgHome)
 	}
 	t.Setenv("REIMS_GO_DATA_ROOT", "")
+	t.Setenv("REIMS_GO_LOCATION_FILE", "")
 	legacy = filepath.Join(t.TempDir(), "legacy")
 	old := legacyDataRoot
 	legacyDataRoot = func() string { return legacy }

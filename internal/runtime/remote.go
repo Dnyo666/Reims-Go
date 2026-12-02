@@ -1,16 +1,9 @@
 package runtime
 
-// Online install reads runtime packages from the Reims vGPU fork's GitHub
-// Releases. A runtime release is tagged
-// "runtime-<commit>" and carries:
-//
-//	reims-runtime-win-x64-<commit>.tar.zst
-//	reims-runtime-src-<commit>.tar.zst   (matching sources, spec §7)
-//	SHA256SUMS.txt
-//
-// A GitHub prerelease is the alpha channel (built automatically from upstream
-// by CI); a full release is stable (promoted by a person after a real-host
-// smoke test, spec §6). The client lists stable only unless alpha is asked for.
+// Online install reads runtime packages tagged "runtime-<commit>" from the
+// Reims vGPU fork's GitHub Releases (archive, matching source archive, and
+// SHA256SUMS.txt). GitHub prereleases map to the alpha channel; full releases
+// map to the stable channel.
 
 import (
 	"context"
@@ -46,14 +39,12 @@ var errRateLimited = errors.New("GitHub API rate limit reached")
 const (
 	ChannelStable = "stable"
 	ChannelAlpha  = "alpha"
-	// channelLegacyCandidate is what the alpha channel was called before
-	// 2026-11-28; configs and manifests written then still say it.
+	// channelLegacyCandidate is the legacy alias for alpha stored in older configs and manifests.
 	channelLegacyCandidate = "candidate"
 )
 
 // NormalizeChannel maps a stored or user-given channel name to ChannelStable
-// or ChannelAlpha. The pre-2026-11-28 name "candidate" means alpha; anything
-// else (including "") means stable.
+// or ChannelAlpha ("candidate" maps to alpha; empty or unknown maps to stable).
 func NormalizeChannel(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case ChannelAlpha, channelLegacyCandidate:
@@ -455,6 +446,20 @@ func splitRuntimeID(id string) (base, rev string) {
 		return id[:i], id[i+1:]
 	}
 	return id, ""
+}
+
+var suspendReleaseIDPattern = regexp.MustCompile(`^[0-9a-f]{7,40}(-p[1-9][0-9]*)?$`)
+
+// SuspendCompatibilityID accepts a declaration only for its own release family.
+// An absent declaration keeps the legacy exact-runtime checks.
+func SuspendCompatibilityID(releaseID, declared string) string {
+	releaseID = strings.ToLower(strings.TrimSpace(releaseID))
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	base, _ := splitRuntimeID(releaseID)
+	if !suspendReleaseIDPattern.MatchString(releaseID) || declared != base {
+		return ""
+	}
+	return declared
 }
 
 // sameRuntimeID reports whether a and b refer to the same runtime build,

@@ -60,7 +60,7 @@ type AppState struct {
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
 	ActiveGuides   []string                   `json:"active_guides,omitempty"`
-	// InstallGuideEnabled is true while the builtin.install-guide plugin is active.
+	// InstallGuideEnabled reports whether the VM-window install guide service is active.
 	InstallGuideEnabled bool `json:"install_guide_enabled,omitempty"`
 	// NeedsSetup is true on first launch, until a data folder is chosen (setup.go).
 	NeedsSetup bool `json:"needs_setup"`
@@ -1004,6 +1004,7 @@ func (a *App) SetDataRoot(dir string) error {
 	curAppUpdateChannel := a.cfg.AppUpdateChannel
 	curMinToTray := a.cfg.MinimizeToTray
 	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
+	curHostDNS := a.hostDNSConfigLocked()
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			a.mu.Unlock()
@@ -1049,6 +1050,7 @@ func (a *App) SetDataRoot(dir string) error {
 		nextCfg.AppUpdateChannel = curAppUpdateChannel
 		nextCfg.MinimizeToTray = curMinToTray
 		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
+		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
 	}
 	if err := nextCfg.EnsureDirs(); err != nil {
 		return err
@@ -1068,6 +1070,9 @@ func (a *App) SetDataRoot(dir string) error {
 	a.mu.Lock()
 	wasReadOnly := a.root.ReadOnly
 	a.cfg = nextCfg
+	if a.guestTools != nil {
+		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
+	}
 	a.root = st
 	a.mu.Unlock()
 	a.logDataRoot(st)

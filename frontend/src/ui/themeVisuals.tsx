@@ -1,4 +1,4 @@
-// Theme visuals from uiApi 2.0 (docs/plugin-architecture.md §5.1): icon
+// Theme visuals from uiApi 2.0 (see docs/plugin-architecture.md): icon
 // overrides, the brand mark, and declarative decorations rendered into slot
 // anchors (`data-rg-slot`) and full-window layers (`data-rg-layer`).
 // With the built-in theme none of this injects anything.

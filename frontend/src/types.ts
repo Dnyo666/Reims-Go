@@ -189,9 +189,11 @@ export type VMKeymapGuestModifier = 'default' | 'lcmd' | 'rcmd' | 'lopt' | 'ropt
 export interface VMKeymapUpdate {
   preset: VMKeymapPreset
   bindings: Partial<Record<VMKeymapHostModifier, VMKeymapGuestModifier>>
+  capture_host_shortcuts?: boolean
 }
 
 export interface VMKeymapStatus extends VMKeymapUpdate {
+  capture_host_shortcuts: boolean
   needs_guest_tools: boolean
   guest_connected: boolean
   guest_agent_version?: number

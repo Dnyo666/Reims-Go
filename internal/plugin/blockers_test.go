@@ -96,7 +96,7 @@ func TestValidateArgFragmentBlocksInjection(t *testing.T) {
 			t.Errorf("ValidateArgFragment(%+v) unexpected error: %v", f, err)
 		}
 	}
-	// External (non-builtin) plugin must be rejected from file/socket options (M1).
+	// External (non-builtin) plugin must be rejected from file/socket options.
 	if err := ValidateArgFragment(ArgFragment{Tokens: []string{"-drive", "file=secret.img"}}); err == nil {
 		t.Error("expected external -drive to be rejected")
 	}

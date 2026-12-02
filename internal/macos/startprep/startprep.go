@@ -1,11 +1,5 @@
-// Package vmstart holds what has to happen around `reims-ctl start` for both
-// the GUI and the CLI (docs/architecture.md principle 3): the commit-memory
-// check, VM preparation before QEMU launches, the macOS language preset and
-// P-core pinning afterwards.
-//
-// Two start steps stay in the GUI because they need a process that outlives
-// the start command: the Guest Tools bridge (guesttools_flow.go) and the Win10
-// cold-reboot watcher (app.go).
+// Package startprep runs macOS VM pre-launch checks and OpenCore/disk
+// preparation shared by the desktop window and direct CLI launches.
 package startprep
 
 import (
@@ -32,7 +26,7 @@ import (
 type Prep struct {
 	Client  *reims.Client
 	Runtime rt.Installed
-	// SkipWHPXFallback mirrors the core plugin's WHPX setting being off.
+	// SkipWHPXFallback mirrors the whpx_fallback setting on builtin.guest.macos being off.
 	SkipWHPXFallback bool
 	cfg              config.Config
 	log              func(string)
@@ -67,9 +61,8 @@ func (p *Prep) CheckWHPX(rep host.Report) error {
 	}
 }
 
-// CheckMemory refuses to start a VM whose guest RAM can't be committed right
-// now. Without it QEMU exits with "Cannot set up guest memory 'ram'" (measured
-// 2026-11-28, portable-runtime-spec.md §5.1), which says nothing about what to do.
+// CheckMemory refuses to start a VM whose guest RAM cannot be committed right
+// now, avoiding QEMU's opaque "Cannot set up guest memory 'ram'" exit.
 func (p *Prep) CheckMemory(memory string, rep host.Report) error {
 	avail, ok := host.CommitAvailGB()
 	if !ok {
@@ -79,7 +72,7 @@ func (p *Prep) CheckMemory(memory string, rep host.Report) error {
 	if !ok || memGB+host.StartMarginGB <= avail {
 		return nil
 	}
-	return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.commit_memory", memGB, avail, host.RecommendedMemoryGB(rep)))
+	return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.commit_memory", memGB+host.StartMarginGB, memGB, avail, host.RecommendedMemoryGB(rep)))
 }
 
 // Prepare brings a stopped VM's configuration up to date before it starts:

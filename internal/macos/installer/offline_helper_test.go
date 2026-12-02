@@ -210,6 +210,7 @@ func TestHelperInstallScriptSyntaxAndDiskInspection(t *testing.T) {
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	lockPOSIXShell(t)
 	// 1. POSIX sh syntax check.
 	if out, err := exec.Command(shBin, "-n", scriptPath).CombinedOutput(); err != nil {
 		t.Fatalf("sh -n install.sh failed: %v\n%s", err, out)

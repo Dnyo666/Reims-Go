@@ -3,37 +3,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
+import { loadTestModule } from './load-test-module.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const srcDir = path.join(rootDir, 'src')
 const localesDir = path.resolve(rootDir, '..', 'locales', 'en-US')
-
-// Resolve esbuild from Vite's dependency tree (zero extra npm dependencies per §8.1).
-const requireFromRoot = createRequire(path.join(rootDir, 'package.json'))
-const vitePkgPath = requireFromRoot.resolve('vite/package.json')
-const requireFromVite = createRequire(vitePkgPath)
-const esbuild = requireFromVite('esbuild')
-
-async function loadBundledTS(entrySource) {
-  const result = await esbuild.build({
-    stdin: {
-      contents: entrySource,
-      resolveDir: srcDir,
-      sourcefile: 'test-entry.ts',
-      loader: 'ts',
-    },
-    bundle: true,
-    write: false,
-    format: 'esm',
-    platform: 'browser',
-    target: 'es2022',
-  })
-  const code = result.outputFiles[0].text
-  const dataUrl = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`
-  return import(dataUrl)
-}
 
 function walkFiles(dir, exts) {
   const out = []
@@ -45,7 +20,7 @@ function walkFiles(dir, exts) {
   return out
 }
 
-test('Static Guard (CRITICAL-1): lazy i18n domain keys are always backed by domain .gen imports', () => {
+test('lazy i18n domain keys are always backed by domain .gen imports', () => {
   const lazyDomains = ['wizard', 'settings', 'plugins']
   const keyToDomain = new Map()
   for (const dom of ['core', 'vm', ...lazyDomains]) {
@@ -119,7 +94,7 @@ test('Static Guard (CRITICAL-1): lazy i18n domain keys are always backed by doma
   }
 })
 
-test('Static Guard (CRITICAL-2): every stack-*, notice-*, error-boundary*, and toast-* class in TSX exists in CSS', () => {
+test('every stack-*, notice-*, error-boundary*, and toast-* class in TSX exists in CSS', () => {
   const css =
     fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8') +
     '\n' +
@@ -143,7 +118,7 @@ test('Static Guard (CRITICAL-2): every stack-*, notice-*, error-boundary*, and t
   }
 })
 
-test('Static Guard (CRITICAL-3): Radix Presence .menu/.tooltip animations never replay on close', () => {
+test('Radix Presence .menu/.tooltip animations never replay on close', () => {
   const rawCss = fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8')
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
   const titleMenus = fs.readFileSync(path.join(srcDir, 'components', 'TitleMenus.tsx'), 'utf8')
@@ -200,7 +175,7 @@ test('Static Guard (CRITICAL-3): Radix Presence .menu/.tooltip animations never 
   )
 })
 
-test('Static Guard (CRITICAL-4): software-composited UI avoids backdrop-filter and slow pre shaping', () => {
+test('software-composited UI avoids backdrop-filter and slow pre shaping', () => {
   const rawCss = fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8')
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
 
@@ -223,22 +198,22 @@ test('Static Guard (CRITICAL-4): software-composited UI avoids backdrop-filter a
   )
 })
 
-test('Runtime i18n v2: ICU formatting, ghost-locale isolation (H-3), parseAppError (HIGH-2), RTL (L-2), and en-XA', async () => {
-  const mod = await loadBundledTS(`
-    import './i18n/domains/wizard.gen'
-    import './i18n/domains/settings.gen'
-    import './i18n/domains/plugins.gen'
-    export * from './i18n'
-    export * from './lib/format'
-    export * from './lib/themeEngine'
-  `)
+const mod = await loadTestModule(`
+  import './i18n/domains/wizard.gen'
+  import './i18n/domains/settings.gen'
+  import './i18n/domains/plugins.gen'
+  export * from './i18n'
+  export * from './lib/format'
+  export * from './lib/themeEngine'
+`)
 
-  // 1. Built-in bilingual + ICU plural + decimal formatting
+test('memory sizes use the active locale’s decimal separator', () => {
   assert.equal(mod.formatMemory('16G', 'en-US'), '16 GB')
   assert.equal(mod.formatMemory('1536M', 'de-DE'), '1,5 GB')
+})
 
-  // 2. H-3 & HIGH-9: Functional plugin L10n (has_ui_messages: false) must NOT pollute host UI locales,
-  //    while full language pack (has_ui_messages: true) activates properly.
+test('plugin translations can be used without adding a host UI locale', (t) => {
+  t.after(() => mod.setPluginLocales([]))
   mod.setPluginLocales([
     {
       locale: 'de-DE',
@@ -270,17 +245,16 @@ test('Runtime i18n v2: ICU formatting, ghost-locale isolation (H-3), parseAppErr
   assert.equal(mod.t('ja-JP', 'sidebarSettings'), '設定')
   assert.equal(mod.tPlugin('acme.de', 'de-DE', 'btn.run', { n: 3 }), 'Ausführen (3)')
   assert.equal(mod.getPluginMessageBundle('acme.de', 'ja-JP')['btn.run'], '実行 ({n})')
+})
 
-  // 3. Pseudo-locale en-XA wraps host & plugin strings in ⟦...⟧ and preserves placeholders
+test('the pseudo-locale marks host and plugin strings and preserves placeholders', () => {
   const pseudoHost = mod.t('en-XA', 'cores', { n: 8 })
   assert.ok(pseudoHost.startsWith('⟦') && pseudoHost.endsWith('⟧') && pseudoHost.includes('8'), `bad pseudoHost: ${pseudoHost}`)
   const pseudoPlugin = mod.tPlugin('acme.de', 'en-XA', 'btn.run', { n: 5 }, 'Run ({n})')
   assert.ok(pseudoPlugin.startsWith('⟦') && pseudoPlugin.includes('5'), `bad pseudoPlugin: ${pseudoPlugin}`)
+})
 
-  // Reset plugin locales
-  mod.setPluginLocales([])
-
-  // 4. HIGH-2: parseAppError handles suffix & prefix [E_CODE], multi-line summaries, codeless [detail], and Error objects
+test('bridge errors preserve their code, summary and diagnostic detail', () => {
   const codedSuffix = mod.parseAppError('First summary line\nSecond summary line [E_VM_BUSY]\n[detail] raw trace line 1\nline 2')
   assert.equal(codedSuffix.code, 'E_VM_BUSY')
   assert.equal(codedSuffix.summary, 'First summary line\nSecond summary line')
@@ -299,19 +273,20 @@ test('Runtime i18n v2: ICU formatting, ghost-locale isolation (H-3), parseAppErr
   const objErr = mod.parseAppError({ message: 'Timeout [E_NET]' })
   assert.equal(objErr.code, 'E_NET')
   assert.equal(objErr.summary, 'Timeout')
+})
 
-  // 5. L-2: 8-subtag RTL parity with Go backend
+test('text direction and guest language presets resolve from locale identifiers', () => {
   for (const rtl of ['ar-SA', 'he-IL', 'iw-IL', 'fa-IR', 'ur-PK', 'ps-AF', 'dv-MV', 'yi']) {
     assert.equal(mod.isRTLLocale(rtl), true, `expected RTL for ${rtl}`)
   }
   assert.equal(mod.isRTLLocale('en-US'), false)
   assert.equal(mod.isRTLLocale('zh-TW'), false)
 
-  // 6. LOW-5: resolveGuestLang structured preset lookup without punctuation splitting
   const zhGuest = mod.resolveGuestLang('zh-CN', 'zh-Hans:0')
   assert.ok(zhGuest.label.length > 0 && zhGuest.detail && zhGuest.detail.length > 0)
+})
 
-  // 7. HIGH-1: Theme seed token derivation enforces WCAG 2.1 AA contrast on bright vs dark accents
+test('theme accents retain WCAG AA contrast on light and dark surfaces', () => {
   const hslContrast = (hslStr, surfaceLum) => {
     const m = hslStr.match(/hsl\(\s*(\d+)\s+(\d+)%\s+(\d+)%\s*\)/)
     assert.ok(m, `unexpected hsl string: ${hslStr}`)
@@ -335,78 +310,4 @@ test('Runtime i18n v2: ICU formatting, ghost-locale isolation (H-3), parseAppErr
   const appleBlue = mod.deriveTokensFromSeeds({ accent: '#0071e3' }, undefined, 'dark')
   assert.equal(appleBlue['--accent-text'], '#ffffff')
   assert.ok(hslContrast(appleBlue['--accent-soft-text'], 0.015) >= 4.5, `appleBlue dark contrast too low: ${appleBlue['--accent-soft-text']}`)
-})
-
-
-test('VM keymap preserves preset bindings and isolates pending writes by VM', async () => {
-  const source = fs.readFileSync(path.join(srcDir, 'components/SettingsModal.tsx'), 'utf8')
-  const normalized = source.replaceAll('\r\n', '\n')
-  const effects = normalized.slice(
-    normalized.indexOf('  useEffect(() => {\n    setKeymap(null)'),
-    normalized.indexOf('  const updateDriveShares'),
-  )
-  const preset = normalized.match(/onChange=\{(\(preset\) => \{\n\s+if \(preset === keymap\.preset\)[\s\S]*?\n\s+\})\} \/>/)?.[1]
-  assert.ok(effects.includes('const updateKeymap') && preset)
-  const { render } = await loadBundledTS(`
-    export function render({ detail, api, useEffect, window, activeVMNameRef, keymapWrite,
-      keymapRevision, setKeymap, setKeymapErr, setKeymapBusy, parseAppError, keymap }) {
-      const cat = 'input'
-      const running = true
-      ${effects}
-      return ${preset}
-    }
-  `)
-  let finishWrite
-  const writes = []
-  const reads = []
-  const state = {}
-  let failRead = true
-  const context = {
-    api: {
-      SetVMKeymap(name, req) {
-        writes.push([name, req])
-        return new Promise((resolve) => { finishWrite = resolve })
-      },
-      async GetVMKeymap(name) {
-        reads.push(name)
-        if (name === 'b' && failRead) throw Error('temporary')
-        return { preset: 'off', bindings: {} }
-      },
-    },
-    useEffect(effect) {
-      const cleanup = effect()
-      if (cleanup) this.cleanups.push(cleanup)
-    },
-    cleanups: [],
-    window: { setInterval(refresh) { this.refresh = refresh }, clearInterval() {} },
-    activeVMNameRef: { current: 'a' },
-    keymapWrite: { current: new Set() },
-    keymapRevision: { current: new Map() },
-    setKeymap(value) { state.keymap = value },
-    setKeymapErr(value) { state.error = value },
-    setKeymapBusy(value) { state.busy = value },
-    parseAppError: (error) => ({ summary: error.message }),
-  }
-  context.useEffect = context.useEffect.bind(context)
-  const bindings = { lwin: 'lcmd' }
-  const change = render({ ...context, detail: { name: 'a' }, keymap: { preset: 'win_to_cmd', bindings } })
-  change('win_to_cmd')
-  assert.deepEqual(writes, [])
-  change('custom')
-  assert.deepEqual(writes, [['a', { preset: 'custom', bindings }]])
-  context.cleanups.pop()()
-  context.activeVMNameRef.current = 'b'
-  const changeB = render({ ...context, detail: { name: 'b' }, keymap: { preset: 'custom', bindings } })
-  changeB('custom')
-  assert.equal(writes.length, 1)
-  assert.deepEqual(reads, ['a', 'b'])
-  assert.equal(state.busy, false)
-  await new Promise(setImmediate)
-  assert.equal(state.error, 'temporary')
-  failRead = false
-  await context.window.refresh()
-  assert.equal(state.error, '')
-  finishWrite({ preset: 'custom', bindings })
-  await new Promise(setImmediate)
-  assert.deepEqual(state.keymap, { preset: 'off', bindings: {} })
 })

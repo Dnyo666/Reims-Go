@@ -7,7 +7,7 @@ function currentDocLocale(): string {
   return document.documentElement.dataset.locale || document.documentElement.lang || 'en-US'
 }
 
-// Human-readable values for the main view (docs/design-guidelines.md §7.1).
+// Human-readable values for the main view (see docs/design-guidelines.md).
 // Raw values stay available under "Technical details".
 
 export function formatNameList(locale: Locale, names: string[]): string {
@@ -474,6 +474,7 @@ export function pendingChangeText(locale: Locale, p: { field: string; from: stri
     gpu: { label: 'factGraphics', fmt: (v) => gpuLabel(locale, v, host) },
     displays: { label: 'displays', fmt: (v) => v },
     borderless: { label: 'borderless', fmt: bool },
+    nested_virt: { label: 'nestedVirtLabel', fmt: bool },
     audio: { label: 'fieldAudio', fmt: bool },
     audio_backend: { label: 'fieldAudio', fmt: (v) => v },
     guest_lang: { label: 'specLang', fmt: lang },

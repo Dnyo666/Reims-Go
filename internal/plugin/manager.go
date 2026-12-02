@@ -693,14 +693,14 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 	return err
 }
 
-// MarkBootComplete clears the plugin startup crash sentinel AFTER Reconcile
-// has activated plugins cleanly (M8, §9).
+// MarkBootComplete clears the plugin startup crash sentinel after Reconcile
+// has activated plugins cleanly.
 func (m *Manager) MarkBootComplete() {
 	EndStartupInit(m.layout.Root)
 }
 
 // Remove uninstalls a removable external plugin (refusing builtins/bundled or in-use plugins).
-// Also allows removing orphaned/failed records present only in state.json (M8).
+// Also allows removing orphaned/failed records present only in state.json.
 func (m *Manager) Remove(ctx context.Context, id string, purgeData bool) error {
 	if info, ok := m.registry.Info(id); ok {
 		if !info.Removable {

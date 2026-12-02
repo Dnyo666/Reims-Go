@@ -6,6 +6,7 @@ import {reims} from '../models';
 import {plugin} from '../models';
 import {version} from '../models';
 import {driver} from '../models';
+import {guesttools} from '../models';
 import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
@@ -117,6 +118,10 @@ export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 
 export function GetDefenderExclusionCommand():Promise<string>;
 
+export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSStatus>;
+
+export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
+
 export function GetLicenseTexts():Promise<app.LicenseTexts>;
 
 export function GetPluginSettings(arg1:string,arg2:string):Promise<Record<string, any>>;
@@ -168,6 +173,10 @@ export function GetVMStatsWithDriver(arg1:string,arg2:string):Promise<app.VMStat
 export function GetVMThumbnail(arg1:string):Promise<app.VMThumbnail>;
 
 export function GetVMThumbnailWithDriver(arg1:string,arg2:string):Promise<app.VMThumbnail>;
+
+export function GetVMTimezone(arg1:string):Promise<app.VMTimezoneStatus>;
+
+export function GetVMTimezoneWithDriver(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
@@ -289,6 +298,10 @@ export function SetDataRoot(arg1:string):Promise<void>;
 
 export function SetGuestPreventSleep(arg1:string,arg2:boolean):Promise<void>;
 
+export function SetGuestToolsHostDNS(arg1:string,arg2:boolean):Promise<void>;
+
+export function SetHostDNSConfig(arg1:guesttools.HostDNSConfig):Promise<void>;
+
 export function SetLocale(arg1:string):Promise<void>;
 
 export function SetMinimizeToTray(arg1:boolean):Promise<void>;
@@ -317,6 +330,10 @@ export function SetVMSSHUserWithDriver(arg1:string,arg2:string,arg3:string):Prom
 
 export function SetVMSharedFolderMode(arg1:string,arg2:string,arg3:string):Promise<app.SharedFolderSettings>;
 
+export function SetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
+
+export function SetVMTimezoneWithDriver(arg1:string,arg2:string,arg3:string):Promise<app.VMTimezoneStatus>;
+
 export function ShowMainWindow():Promise<void>;
 
 export function StartVM(arg1:string):Promise<void>;
@@ -334,6 +351,8 @@ export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
 export function SuspendVM(arg1:string):Promise<void>;
 
 export function SuspendVMWithDriver(arg1:string,arg2:string):Promise<void>;
+
+export function TestHostDNS(arg1:guesttools.HostDNSConfig):Promise<guesttools.HostDNSTestResult>;
 
 export function ToggleBorderless(arg1:string,arg2:boolean):Promise<void>;
 

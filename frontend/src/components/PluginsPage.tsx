@@ -42,10 +42,7 @@ function hasAppSettings(p: PluginInfo): boolean {
   return Object.values(schema.properties ?? {}).some((prop) => (prop['x-scope'] || schema['x-scope'] || 'app') === 'app')
 }
 
-/**
- * Dedicated top-level Plugins & Themes management page (§5.1, §8.1, §10).
- * Grouped inset list, same pattern as the installers page.
- */
+/** Top-level Plugins & Themes management page. */
 export const PluginsPage: React.FC<Props> = ({
   locale, appearance, safeMode, onRefresh, onError, onThemeChanged, onLocaleSwitch,
 }) => {
@@ -75,13 +72,12 @@ export const PluginsPage: React.FC<Props> = ({
   } | null>(null)
   const [scanBusy, setScanBusy] = useState(false)
 
-  // The market mounts (and touches the network) only once its tab is opened (§8.1).
+  // Mount the market (and touch the network) only after its tab is opened.
   const [marketOpened, setMarketOpened] = useState(false)
   const [marketRefresh, setMarketRefresh] = useState(0)
   const [marketBusy, setMarketBusy] = useState(false)
   const [reloading, setReloading] = useState(false)
 
-  // Theme scheme editor state (§5.1)
   const [schemeEditorOpen, setSchemeEditorOpen] = useState(false)
   const [schemeName, setSchemeName] = useState('')
   const [seedAccent, setSeedAccent] = useState('#007aff')

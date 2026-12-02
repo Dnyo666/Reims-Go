@@ -39,8 +39,8 @@ interface Props {
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.ceil(b / 1e6))} MB`)
 
-// reims-util creates the whole image as soon as a download starts (19.7 GB for an
-// 18.4 GB release, measured 2026-11-28): reserve 10% over the release size.
+// reims-util preallocates the full image on start (~19.7 GB for an 18.4 GB
+// release); reserve 10% headroom over the catalog size.
 const needBytes = (r: Release) => r.size * 1.1
 
 type ReleaseGroup = { key: string; title: string; major: number | null; releases: Release[] }

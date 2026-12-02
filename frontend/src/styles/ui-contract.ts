@@ -1,4 +1,4 @@
-// Single source of truth for UI Contract v2 (docs/plugin-architecture.md §5.1, §6.3).
+// Single source of truth for UI Contract v2 (see docs/plugin-architecture.md).
 // Renaming or removing any stable entry here is a uiApi major bump.
 //
 // Every entry is either stable or experimental. Stable entries must be emitted
@@ -182,7 +182,7 @@ export type UIContractIcon = (typeof UI_CONTRACT_ICONS)[number]
 
 export const UI_CONTRACT_ICONS_EXPERIMENTAL = [] as const
 
-// Where plugin `views` can appear (§5.6).
+// Where plugin `views` can appear.
 export const UI_CONTRACT_VIEW_LOCATIONS = [] as const
 
 export const UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL = [
@@ -256,7 +256,7 @@ export const UI_CONTRACT = {
   },
 }
 
-// Stable host features advertised to themes through the UI SDK (§6.3).
+// Stable host features advertised to themes through the UI SDK.
 export const UI_CONTRACT_FEATURES: readonly string[] = [
   ...UI_CONTRACT_SLOTS.map((s) => `slot.${s}`),
   ...UI_CONTRACT_LAYERS,

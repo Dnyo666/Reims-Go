@@ -8,6 +8,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 type fakeExecutor struct {
@@ -68,10 +70,10 @@ func TestCycleLink(t *testing.T) {
 }
 
 func TestRestoreLinkOverUnixQMP(t *testing.T) {
-	vmDir := t.TempDir()
+	vmDir := socketdir.New(t)
 	sock := SocketPath(vmDir)
 	if len(sock) > 100 {
-		t.Skipf("socket path too long: %d", len(sock))
+		t.Fatalf("socket path too long: %d", len(sock))
 	}
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

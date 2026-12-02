@@ -92,7 +92,7 @@ func EvaluateCoreOptimizations(rep Report) []Optimization {
 
 	var out []Optimization
 
-	// 1. P-Core affinity pinning (hybrid Intel CPUs)
+	// P-Core affinity pinning (hybrid Intel CPUs)
 	if rep.HasHybridCores {
 		detail := fmt.Sprintf("%dP+%dE", rep.PCoreCount, rep.ECoreCount)
 		if len(rep.PCoreLogicalCPUs) > 0 {
@@ -116,7 +116,7 @@ func EvaluateCoreOptimizations(rep Report) []Optimization {
 		})
 	}
 
-	// 4. Discrete Vulkan GPU acceleration
+	// Discrete Vulkan GPU acceleration
 	if rep.RecommendedGPU != nil && rep.RecommendedGPU.Compat == GPUCompatUnsupported {
 		out = append(out, Optimization{
 			ID:        "discrete_gpu",
@@ -154,7 +154,7 @@ func EvaluateCoreOptimizations(rep Report) []Optimization {
 		})
 	}
 
-	// 5. CoW backing chain depth advisory (when any VM disk has depth >= 2 or broken parent)
+	// CoW backing chain depth advisory (depth >= 2 or broken parent)
 	if len(rep.DeepBackingChains) > 0 {
 		var parts []string
 		for _, c := range rep.DeepBackingChains {

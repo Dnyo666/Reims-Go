@@ -4,7 +4,7 @@
 //
 // At module boot we privately capture `window.go.app.App` and `window.runtime`
 // so `hideWailsGlobals()` can remove them from `window` before running any
-// Tier-3 interactive theme script without breaking the app's own calls (§5.1, B6).
+// Tier-3 interactive theme script without breaking the app's own calls.
 import * as Go from '../wailsjs/go/app/App'
 import {
   EventsEmit as RawEventsEmit,
@@ -42,7 +42,7 @@ for (const key of Object.keys(Go) as Array<keyof typeof Go>) {
 
 /**
  * Hides Wails binding globals (`window.go` and unsafe `window.runtime` methods)
- * before mounting an interactive theme script (§5.1, B6). Only `ResolveFilePaths`
+ * before mounting an interactive theme script. Only `ResolveFilePaths`
  * (required internally by Wails's native drag-and-drop bridge) is retained on a
  * frozen runtime stub.
  */

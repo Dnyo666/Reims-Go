@@ -1,7 +1,6 @@
 package app
 
-// Wails bindings for offline installers (roadmap M1.3). The download manager
-// page (M2.2) builds on these; downloads report through tasks (tasks.go).
+// Wails bindings for querying, downloading, and deleting cached macOS offline installers.
 
 import (
 	"context"

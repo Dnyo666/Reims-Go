@@ -1,14 +1,7 @@
-// Package datamigrate versions the data folder and upgrades it in place.
-//
-// The data folder records the data layout version it is at in StampFile.
-// Every release carries the steps from older layouts to its own and runs
-// them on startup, so users can jump straight from an old release to a new
-// one. A release that has dropped the steps for very old layouts can tell
-// from the stamp that an intermediate release is needed.
-//
-// The stamp lives in its own file, not in reims-go.json, because
-// config.Save rewrites that file from its struct and an older release
-// would drop a field it does not know.
+// Package datamigrate versions the data folder via StampFile and applies
+// idempotent in-place upgrades on startup. StampFile is separate from
+// reims-go.json so older releases rewriting Config from their struct do not
+// strip unknown version fields.
 package datamigrate
 
 import (

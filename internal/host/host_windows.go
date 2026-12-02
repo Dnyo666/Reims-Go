@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -126,11 +125,12 @@ func Inspect(dataRoot string) Report {
 		memSpecCopy = &cp
 	}
 	rep := Report{
-		DefenderRealtimeActive: probeDefenderRealtime(),
+		DefenderRealtimeActive:    probeDefenderRealtime(),
 		OS:                        "windows",
 		Arch:                      runtime.GOARCH,
 		LogicalCPUs:               runtime.NumCPU(),
 		DataRoot:                  dataRoot,
+		Timezone:                  DetectHostTimezone(),
 		WHPX:                      probeWHPX(),
 		NeedsColdRebootWorkaround: st.needsColdReboot,
 		GPUs:                      gpusCopy,
@@ -170,9 +170,10 @@ func Inspect(dataRoot string) Report {
 	if ms, ok := memoryStatus(); ok {
 		rep.MemoryLoadPct = int(ms.MemoryLoad)
 	}
-	if limitGB, availGB, ok := probeCommitGB(); ok {
+	if limitGB, availGB, growthGB, ok := probeCommitGB(); ok {
 		rep.CommitLimitGB = limitGB
 		rep.CommitAvailGB = availGB
+		rep.PagingFileGrowthGB = growthGB
 	}
 	if freeGB, ok := probeFreeDiskGB(dataRoot); ok {
 		rep.FreeDiskGB = freeGB
@@ -444,16 +445,26 @@ func probeMemoryGB() (totalGB, availGB float64, ok bool) {
 	return float64(ms.TotalPhys) / gb, float64(ms.AvailPhys) / gb, true
 }
 
-// probeCommitGB reads the system commit limit and what is still free in it.
-// GlobalMemoryStatusEx's "page file" fields are the commit limit and the
-// available commit for the system (not the page file alone).
-func probeCommitGB() (limitGB, availGB float64, ok bool) {
+// probeCommitGB reads the commit limit Windows can reach and the commit it can
+// still grant, including what the paging files can still grow
+// (CommitHeadroom). GlobalMemoryStatusEx's "page file" fields are the current
+// commit limit and free commit (not the page file alone); growthGB is the
+// part added on top of them. When the paging files can't be read, growth is
+// taken as zero and the current values stand.
+func probeCommitGB() (limitGB, availGB, growthGB float64, ok bool) {
 	ms, ok := memoryStatus()
 	if !ok {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	const gb = 1024 * 1024 * 1024
-	return float64(ms.TotalPageFile) / gb, float64(ms.AvailPageFile) / gb, true
+	limitGB, availGB = float64(ms.TotalPageFile)/gb, float64(ms.AvailPageFile)/gb
+	files, err := probePagingFiles()
+	if err != nil {
+		return limitGB, availGB, 0, true
+	}
+	growthGB = PagingFileGrowthGB(files)
+	limitGB, availGB = CommitHeadroom(limitGB, availGB, files)
+	return limitGB, availGB, growthGB, true
 }
 
 func memoryStatus() (memoryStatusEx, bool) {
@@ -463,9 +474,10 @@ func memoryStatus() (memoryStatusEx, bool) {
 	return ms, r != 0
 }
 
-// CommitAvailGB is the commit memory free right now (for start-time checks).
+// CommitAvailGB is the commit memory Windows can grant right now, paging file
+// growth included (for start-time checks).
 func CommitAvailGB() (float64, bool) {
-	_, avail, ok := probeCommitGB()
+	_, avail, _, ok := probeCommitGB()
 	return avail, ok
 }
 
@@ -564,35 +576,11 @@ func ProbeVulkanGPUs() []GPUInfo {
 }
 
 func probeVulkanGPUs() ([]GPUInfo, error) {
-	const baseKey = `SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`
-	var regGPUs []GPUInfo
-	for i := 0; i < 32; i++ {
-		sub := fmt.Sprintf(`%s\%04d`, baseKey, i)
-		desc, okDesc := regReadString(hkeyLocalMachine, sub, "DriverDesc")
-		if !okDesc || desc == "" {
-			continue
-		}
-		icd, _ := regReadString(hkeyLocalMachine, sub, "VulkanDriverName")
-		if icd == "" {
-			continue
-		}
-		// Skip stale registry entries left behind by removed adapters or old drivers
-		// (matching upstream reims-ctl os/windows.rs vulkan_driver_files).
-		if _, err := os.Stat(icd); err != nil {
-			continue
-		}
-		matchID, _ := regReadString(hkeyLocalMachine, sub, "MatchingDeviceId")
-		vendorID, deviceID := ParsePCIIDs(matchID)
-		drvVer, _ := regReadString(hkeyLocalMachine, sub, "DriverVersion")
-		regGPUs = append(regGPUs, GPUInfo{
-			Name:          desc,
-			VulkanICD:     icd,
-			Kind:          ClassifyGPU(desc),
-			VendorID:      vendorID,
-			DeviceID:      deviceID,
-			DriverVersion: drvVer,
-		})
-	}
+	// Enumerate only physically present, started, problem-free display adapters
+	// via SetupAPI + CfgMgr32. Scanning Control\Class\{4d36e968-...}\0000..0031
+	// directly picks up stale registry keys left behind by unplugged (phantom)
+	// or disabled GPUs whose DriverStore ICD manifests still exist on disk.
+	regGPUs := probeActiveRegistryGPUs()
 	recovered := recoveredManifests()
 	vkProbes, err := probeVulkanDevices()
 	gpus := MergeRegistryAndVulkanGPUs(regGPUs, vkProbes)

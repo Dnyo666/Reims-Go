@@ -1,5 +1,5 @@
-// Lazy-loaded Tier-3 Interactive Theme UI SDK (docs/plugin-architecture.md §5.1).
-// Loaded ONLY when a trusted interactive theme with `ui:script` is enabled (§8.1).
+// Lazy-loaded interactive theme UI SDK (see docs/plugin-architecture.md).
+// Loaded only when a trusted interactive theme with `ui:script` is enabled.
 
 import {
   UI_API_VERSION, UI_CONTRACT_FEATURES, UI_CONTRACT_LAYERS, UI_CONTRACT_PARTS, UI_CONTRACT_SDK_EVENTS, UI_CONTRACT_SLOTS,
@@ -140,7 +140,7 @@ export async function mountInteractiveThemeScript(
       try {
         setup((fn) => localDisposers.push(fn))
       } catch {
-        // Feature-isolated error: tear down only this feature (§4.2, §5.1).
+        // Feature-isolated error: tear down only this feature.
         localDispose()
       }
     },
@@ -230,9 +230,8 @@ export async function mountInteractiveThemeScript(
   }
 
   // Hide Wails binding globals from `window` before executing any theme script,
-  // and shadow bridge identifiers inside its closure (§5.1, B6). Note: scripts
-  // in the main window still run in the same DOM realm, so `ui:script` remains
-  // a high-trust permission requiring explicit user approval.
+  // and shadow bridge identifiers inside its closure. Scripts in the main
+  // window still share the DOM realm, so `ui:script` requires explicit approval.
   hideWailsGlobals()
 
   const resp = await fetch(scriptURL, { credentials: 'same-origin' })

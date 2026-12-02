@@ -818,7 +818,6 @@ func layoutPanel(hwnd uintptr) {
 	innerW := cardW - padX*2
 	y := dp(dpi, 14)
 
-	// 1. Meta row: 20px .badge pill on left, quiet ghost "收起" optically flush right.
 	if stageCtrl != 0 || foldCtrl != 0 {
 		rowH := dp(dpi, 22)
 		maxStageW := innerW
@@ -842,7 +841,6 @@ func layoutPanel(hwnd uintptr) {
 		y += rowH + dp(dpi, 10)
 	}
 
-	// 2. Title (15px semibold, wraps up to 3 lines for long European / pseudo-localized headings).
 	if titleCtrl != 0 {
 		setCtrlFont(titleCtrl, fonts.title)
 		tLineH := dp(dpi, 22)
@@ -854,7 +852,6 @@ func layoutPanel(hwnd uintptr) {
 		y += titleH + dp(dpi, 4)
 	}
 
-	// 3. Body (13px, 20px line-height = 1.54x, measured to exact line count).
 	if bodyCtrl != 0 {
 		setCtrlFont(bodyCtrl, fonts.body)
 		lineH := dp(dpi, 20)
@@ -866,7 +863,6 @@ func layoutPanel(hwnd uintptr) {
 		y += bodyH
 	}
 
-	// 4. Monospace command / filename box (.cmd-line: 32px tall, r=8px).
 	if codeCtrl != 0 {
 		setCtrlFont(codeCtrl, fonts.code)
 		y += dp(dpi, 12)
@@ -875,7 +871,6 @@ func layoutPanel(hwnd uintptr) {
 		y += codeH
 	}
 
-	// 5. Input release hint (12px muted).
 	if hintCtrl != 0 {
 		setCtrlFont(hintCtrl, fonts.small)
 		y += dp(dpi, 8)
@@ -884,7 +879,6 @@ func layoutPanel(hwnd uintptr) {
 		y += hintH
 	}
 
-	// 6. Footer action buttons (31px tall .btn / .btn-primary / .btn-ghost, 8px gap).
 	if leftCtrl != 0 || extraCtrl != 0 || rightCtrl != 0 {
 		btnH := dp(dpi, 31)
 		btnPadX := dp(dpi, 13)
@@ -984,7 +978,6 @@ func layoutPanel(hwnd uintptr) {
 		}
 	}
 
-	// 7. Full-width escape-hatch footer strip separated by a 1px --border hairline.
 	if jumpCtrl != 0 {
 		setCtrlFont(jumpCtrl, fonts.smallMed)
 		y += dp(dpi, 14)

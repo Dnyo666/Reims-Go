@@ -13,9 +13,9 @@ type activeGuide struct {
 	cancel context.CancelFunc
 }
 
-// Manager coordinates active VM-window installation guides for the lifetime of
-// the builtin.install-guide plugin. Calling Close cancels every active overlay
-// and prevents new ones from starting (zero-residue plugin disposal).
+// Manager coordinates active VM-window installation guides while the install
+// guide setting on builtin.guest.macos is enabled. Calling Close cancels every
+// active overlay and prevents new ones from starting.
 type Manager struct {
 	mu       sync.Mutex
 	closed   bool

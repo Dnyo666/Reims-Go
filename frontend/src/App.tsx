@@ -233,7 +233,7 @@ export const App: React.FC = () => {
       refreshSubscribedVMStats()
       setThemeRevision((r) => r + 1)
     })
-    // Logs never pop the panel open (docs/design-guidelines.md §7.3); errors only bump a badge.
+    // Logs never pop the panel open (see docs/design-guidelines.md); errors only bump a badge.
     const offLog = events.onLog((entry) => {
       if (!entry || typeof entry !== 'object') return
       const lineText = typeof entry.line === 'string' ? entry.line : String(entry.line ?? '')
@@ -465,7 +465,7 @@ export const App: React.FC = () => {
   // changed, so the workspace gives way to a screen that explains why.
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
-  // UI Contract v1 read-only document state attributes (§5.1).
+  // UI Contract v2 read-only document state attributes.
   const currentView = showSetup ? 'setup' : selected === HOST_ID ? 'host' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
   const isBusyAny = Object.keys(busy).length > 0 || runningTasks > 0
   const hasAnyError = unseenErrors > 0 || !!loadError
@@ -544,7 +544,7 @@ export const App: React.FC = () => {
     }
   }, [taskMap])
 
-  // Apply active theme pack (zero extra CSS for builtin default theme, §5.1 & §8.1).
+  // Apply active theme pack (zero extra CSS for builtin default theme).
   useEffect(() => {
     api.GetActiveTheme().then(setActiveThemePayload).catch((e) => console.warn('[app] GetActiveTheme failed:', e))
     api.GetPluginUIContributions().then(setPluginUI).catch((e) => console.warn('[app] GetPluginUIContributions failed:', e))
@@ -949,7 +949,7 @@ export const App: React.FC = () => {
     refresh()
   }
 
-  // Global shortcuts (docs/design-guidelines.md §6). Dialogs own the keyboard while open.
+  // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
     discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate

@@ -36,16 +36,16 @@ type Manifest struct {
 	RawBytes      ByteCount         `json:"raw_bytes"`
 	SHA256        map[string]string `json:"sha256"`
 
-	// Schema 2 (docs/portable-runtime-spec.md §3.1, §5, §7): what the package
-	// was really built from. A package with patches is not "pure upstream".
+	// Schema 2 provenance fields: upstream commits, applied patches, build channel, and source archive.
 	VendorQemuCommit string  `json:"vendor_qemu_commit,omitempty"`
+	SuspendCompatID  string  `json:"suspend_compat_id,omitempty"`
 	UtilCommit       string  `json:"util_commit,omitempty"`
 	MetalCommit      string  `json:"metal2vulkan_commit,omitempty"`
 	Patches          []Patch `json:"patches,omitempty"`
 	Channel          string  `json:"channel,omitempty"`        // channel at build time: alpha (older packages: candidate)
 	SourcePackage    string  `json:"source_package,omitempty"` // file name of the matching source archive
 
-	// Schema 2+ plugin runtime extensions (docs/plugin-architecture.md §5.2).
+	// Schema 2+ plugin runtime extensions.
 	Kind         string   `json:"kind,omitempty"`         // defaults to "reims-vgpu"
 	RuntimeAPI   string   `json:"runtime_api,omitempty"`  // CLI/driver contract version, e.g. "1.0.0"
 	Capabilities []string `json:"capabilities,omitempty"` // explicit feature/patch capability IDs
@@ -54,8 +54,8 @@ type Manifest struct {
 	Origin       string   `json:"origin,omitempty"`       // "official" | "third-party"
 }
 
-// ByteCount is an integer that also accepts a whole-number float ("962466926.0"),
-// which PowerShell 7 wrote into manifests before pack-runtime.ps1 cast it.
+// ByteCount unmarshals integer byte counts as well as whole-number JSON floats
+// emitted by older PowerShell runtime packaging scripts.
 type ByteCount int64
 
 func (b *ByteCount) UnmarshalJSON(data []byte) error {
@@ -288,7 +288,7 @@ func samePath(a, b string) bool {
 	return filepath.Clean(aa) == filepath.Clean(bb)
 }
 
-// BuildChildEnv returns a clean, D-drive-isolated environment for invoking reims-ctl.
+// BuildChildEnv returns an environment isolated under cfg.DataRoot for invoking runtime tools.
 func BuildChildEnv(cfg *config.Config, rt Installed) []string {
 	binDir := filepath.Join(rt.Dir, "bin")
 	tmpDir := cfg.TempDir()
@@ -430,7 +430,7 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 }
 
 // isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal in kind or commit (M6).
+// path traversal in kind or commit.
 func isSafeRuntimeSegment(s string) bool {
 	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
 		return false

@@ -20,11 +20,8 @@ interface Props {
 }
 
 /**
- * Sandboxed L4 iframe panel with strict bridge verification (§4.2, §7.3):
- * - `sandbox="allow-scripts"` (no allow-same-origin, no top-navigation)
- * - Only responds to postMessage where `event.source === iframe.contentWindow`
- * - Routes all Host API calls through Go `PanelBridgeCall` for permission & rate checks
- * - Syncs theme tokens into iframe and provides error placeholder + retry.
+ * Sandboxed L4 iframe panel verifying window identity (`event.source === iframe.contentWindow`
+ * and opaque `null` origin) and routing Host API calls through `PanelBridgeCall`.
  */
 const RE_SAFE_TOKEN = /^[a-f0-9]+$/
 const RE_SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9._-]*$/
@@ -91,7 +88,7 @@ export const PluginPanelFrame: React.FC<Props> = ({
 
     const onMessage = async (e: MessageEvent) => {
       const win = iframeRef.current?.contentWindow
-      // Strict origin + window identity check for sandbox="allow-scripts" opaque origin (§7.3).
+      // Require opaque origin and exact contentWindow identity for sandbox="allow-scripts".
       if (!win || e.source !== win || e.origin !== 'null') return
       const msg = e.data
       if (!msg || typeof msg !== 'object' || msg.type !== 'reims:rpc' || typeof msg.id !== 'string' || typeof msg.method !== 'string') return

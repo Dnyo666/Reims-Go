@@ -60,10 +60,10 @@ func appUpdateDir(dataRoot string) string {
 	return filepath.Join(dataRoot, "downloads", "app")
 }
 
-// DownloadAppUpdate downloads the newest stable release in the background and
-// returns the task ID ("app-update", subject = the release tag). Canceling it
-// keeps the partial file, and the next download continues from there. A
-// download that already finished and still verifies completes at once.
+// DownloadAppUpdate downloads the newest eligible release on the selected
+// update channel in the background and returns the task ID ("app-update",
+// subject = the release tag). Canceling keeps the partial file so the next
+// download resumes from there.
 func (a *App) DownloadAppUpdate() (string, error) {
 	if err := a.updateSupported(); err != nil {
 		return "", err

@@ -1,5 +1,5 @@
 // Package builtin registers compiled-in Reims-Go extensions onto the unified
-// plugin Registry (docs/plugin-architecture.md §3.2, §5.4). Every builtin
+// plugin Registry (see docs/plugin-architecture.md). Every builtin
 // runs through the same reversible Scope, service dependency graph and HookBus
 // as external plugins. The core (core.go) is always on; disabling any optional
 // extension leaves zero residue.
@@ -21,7 +21,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
-// Builtin plugin IDs (§3.2, §5.4). IDCore lives in core.go.
+// Builtin plugin IDs. IDCore lives in core.go.
 const (
 	// IDThemeDefault is the default theme's contribution ID; the core plugin
 	// contributes it.
@@ -321,7 +321,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 				Title: plugin.LocalizedText{ZhCN: "剪贴板同步统计", EnUS: "Clipboard Sync Counters"},
 			}, func(_ context.Context, _ string) (plugin.DiagnosticsEntry, error) {
 				stats := srv.ClipboardDiagnostics()
-				// Privacy rule (§5.4): record counters and errors only, NEVER clipboard content.
+				// Privacy rule: record counters and errors only, never clipboard content.
 				return plugin.DiagnosticsEntry{
 					PluginID: IDClipboard,
 					Title:    "Clipboard Sync Counters",

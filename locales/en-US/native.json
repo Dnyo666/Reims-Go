@@ -315,9 +315,10 @@
   },
   "err.update_relaunch": "The new version is installed but didn't reopen; start Reims-Go again",
   "err.commit_memory": {
-    "message": "Not enough memory to start: this VM needs {need, number, .0} GB and Windows can commit only {avail, number, .1} GB more. Close some programs, or set its memory to {rec, number, .0} GB",
+    "message": "Not enough memory to start: this VM needs {need, number, .0} GB ({mem, number, .0} GB guest memory plus overhead) and Windows can commit at most {avail, number, .1} GB more, counting how far the page file can grow. Close some programs, or set its memory to {rec, number, .0} GB",
     "$params": [
       "need",
+      "mem",
       "avail",
       "rec"
     ]
@@ -325,6 +326,8 @@
   "err.whpx_missing": "Windows Hypervisor Platform (WHPX) is not enabled. Enable WHPX on the Host page and restart Windows before starting the VM",
   "err.whpx_no_hypervisor": "Windows Hypervisor is not active (unrelated to disk space). Ensure Intel VT-x / AMD SVM is enabled in BIOS, enable WHPX on the Host page, run `bcdedit /set hypervisorlaunchtype auto` as Administrator, and restart Windows",
   "err.whpx_unsupported": "Windows Hypervisor Platform (WHPX) is not supported on this OS; Windows 10 1803 or newer is required",
+  "vmstart.nested_vmx.invalid": "The nested virtualization setting could not be read. Starting with the default CPU settings.",
+  "vmstart.nested_vmx.unavailable": "Nested virtualization is unavailable with the current Windows host and interrupt controller settings.",
   "installer.paused": {
     "message": "Paused. Run `reims-go installer download {ver}` again to continue where it stopped.",
     "$params": [
@@ -461,7 +464,7 @@
     ]
   },
   "validate.memory_exceeds_commit": {
-    "message": "Memory {mem, number, .0}G can't fit in Windows' commit limit ({limit, number, .1} GB including the page file); choose {rec, number, .0}G or less",
+    "message": "Memory {mem, number, .0}G can't fit in Windows' commit limit ({limit, number, .1} GB, counting how far the page file can grow); choose {rec, number, .0}G or less",
     "$params": [
       "mem",
       "limit",

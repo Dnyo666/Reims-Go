@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Contract catalogs (docs/plugin-architecture.md §4.2, §5.1, §5.6, §6.3).
+// Contract catalogs (see docs/plugin-architecture.md).
 //
 // Every public contract entry is either stable or experimental. Stable entries
 // are implemented by the host and covered by the compatibility promise;
@@ -89,7 +89,7 @@ func anchorSlot(status ContractStatus, max int, extra map[string]ContractStatus)
 	return SlotSpec{Status: status, Max: max, Accepts: accepts}
 }
 
-// UISlotCatalog is the slot directory of §5.1.
+// UISlotCatalog lists every supported UI slot and accepted contribution kinds.
 var UISlotCatalog = map[string]SlotSpec{
 	"sidebar.footer":  anchorSlot(ContractStable, 2, map[string]ContractStatus{SlotPanel: ContractExperimental}),
 	"statusbar.right": anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotStatusItem: ContractExperimental}),
@@ -116,7 +116,7 @@ type ViewLocationSpec struct {
 	PerPlugin int // views one plugin may declare at this location
 }
 
-// ViewLocationCatalog lists `views[].location` values (§5.6).
+// ViewLocationCatalog lists `views[].location` values.
 var ViewLocationCatalog = map[string]ViewLocationSpec{
 	"sidebar":  {Status: ContractExperimental, PerPlugin: 2},
 	"vm.tab":   {Status: ContractExperimental, PerPlugin: 4},
@@ -152,7 +152,7 @@ type BridgeMethodSpec struct {
 	Permission string // "" = always allowed for the calling plugin's own data
 }
 
-// BridgeMethodCatalog lists bridgeApi 1.0 methods (§5.6).
+// BridgeMethodCatalog lists bridgeApi 1.0 methods.
 var BridgeMethodCatalog = map[string]BridgeMethodSpec{
 	"hello":          {Status: ContractStable},
 	"i18n.getBundle": {Status: ContractStable},
@@ -209,7 +209,7 @@ func ResolveBridgeMethod(method string) (string, BridgeMethodSpec, bool) {
 }
 
 // HostFeatures lists the stable host features advertised in the Sidecar and
-// bridge handshakes (§6.3), sorted. Plugins feature-detect with these instead
+// bridge handshakes, sorted. Plugins feature-detect with these instead
 // of comparing version numbers.
 func HostFeatures() []string {
 	var out []string

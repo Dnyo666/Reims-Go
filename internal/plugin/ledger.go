@@ -14,7 +14,7 @@ import (
 const ArgLedgerFileName = ".reims-go-arg-ledger.json"
 
 // AllowedQEMUOptionFamilies lists the QEMU argument families external plugins
-// are allowed to contribute via StartIntent (§4.4, M1). File/socket/host-memory
+// are allowed to contribute via StartIntent. File/socket/host-memory
 // options (-drive, -chardev, -qmp, -fw_cfg, -object, -global) are restricted to
 // compiled-in builtins via BuiltinOnlyQEMUOptionFamilies.
 var AllowedQEMUOptionFamilies = map[string]bool{
@@ -30,7 +30,7 @@ var AllowedQEMUOptionFamilies = map[string]bool{
 }
 
 // BuiltinOnlyQEMUOptionFamilies lists QEMU option families permitted ONLY for
-// compiled-in builtins (M1).
+// compiled-in builtins.
 var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
 	"-drive":   true,
 	"-chardev": true,
@@ -41,7 +41,7 @@ var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
 }
 
 // AllowedHostEnvVars lists non-namespaced environment variables permitted in
-// builtin/plugin StartIntents (§4.4).
+// builtin/plugin StartIntents.
 var AllowedHostEnvVars = map[string]bool{
 	"REIMS_GO_INPUT_URL":           true,
 	"REIMS_GO_INPUT_TOKEN":         true,
@@ -67,7 +67,7 @@ type PostStartAction struct {
 	Params   map[string]any `json:"params,omitempty"`
 }
 
-// StartIntent is the structured output of a vm.beforeStart hook (§4.4).
+// StartIntent is the structured output of a vm.beforeStart hook.
 // Plugins never call `reims-ctl` directly; they return intents merged by host.
 type StartIntent struct {
 	PluginID    string            `json:"plugin_id"`
@@ -152,7 +152,7 @@ func (l *ArgLedger) MoveOwnerKeys(from, to string, keys []string) bool {
 
 // ArgLedger persists plugin-owned QEMU arg fragments in a VM directory so that
 // disabling/uninstalling a plugin strips its exact fragments while NEVER
-// touching unowned user `--extra-args` (§4.4).
+// touching unowned user `--extra-args`.
 type ArgLedger struct {
 	Version int                      `json:"version"`
 	Owners  map[string][]ArgFragment `json:"owners"` // pluginID -> fragments
@@ -234,7 +234,7 @@ type ReconcileResult struct {
 }
 
 // validateSingleShellToken ensures a fragment token cannot split into multiple
-// QEMU arguments when joined with spaces (blocking whitespace/quote injection, B4).
+// QEMU arguments when joined with spaces (blocking whitespace/quote injection).
 func validateSingleShellToken(tok string) error {
 	if tok == "" {
 		return errors.New("empty QEMU argument token")
@@ -284,7 +284,7 @@ func validateSingleShellToken(tok string) error {
 }
 
 // ValidateArgFragment checks that every token is a single shell-safe token and
-// every flag belongs to the host allowlist (B4, §4.4).
+// every flag belongs to the host allowlist.
 func ValidateArgFragment(frag ArgFragment) error {
 	if len(frag.Tokens) == 0 {
 		return nil
@@ -381,7 +381,7 @@ func validateBuiltinSMBIOSType17(val string) error {
 	return nil
 }
 
-// ValidateEnvKey checks whether pluginID is allowed to set envKey (§4.4).
+// ValidateEnvKey checks whether pluginID is allowed to set envKey.
 // Shared host env vars (e.g. VK_ICD_FILENAMES, REIMS_GO_INPUT_*) are restricted
 // to built-in plugins; external plugins may only set their own REIMS_PLUGIN_<ID>_* namespace.
 func ValidateEnvKey(pluginID, envKey string) bool {
@@ -435,11 +435,8 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		ledger.Owners = map[string][]ArgFragment{}
 	}
 
-	// 1. Extract user-owned (unmanaged) tokens by stripping all previously
-	// recorded ledger fragments from currentExtraArgs.
 	userTokens := stripOwnedTokens(SplitShellTokens(currentExtraArgs), ledger)
 
-	// 2. Drop ledger entries for plugins that are no longer active.
 	if activePlugins != nil {
 		for pid := range ledger.Owners {
 			if !activePlugins[pid] {
@@ -535,7 +532,7 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		}
 	}
 
-	// 3. Arbitrate conflicts across plugins for the same logical key (builtin or higher priority wins).
+	// Arbitrate conflicts across plugins for the same logical key (builtin or higher priority wins).
 	pluginIDs := make([]string, 0, len(newOwners))
 	for pid := range newOwners {
 		pluginIDs = append(pluginIDs, pid)
@@ -554,7 +551,6 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 				byKey[frag.Key] = winner{frag: frag}
 				continue
 			}
-			// Conflict!
 			if fragWins(frag, prev.frag) {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("QEMU option conflict on %q: %s overrode %s", frag.Key, frag.PluginID, prev.frag.PluginID))
 				byKey[frag.Key] = winner{frag: frag}
@@ -564,7 +560,6 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		}
 	}
 
-	// Rebuild ledger.Owners with winning fragments only.
 	ledger.Owners = make(map[string][]ArgFragment)
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {
@@ -583,7 +578,6 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		finalTokens = append(finalTokens, f.Tokens...)
 	}
 
-	// Format env slice deterministically.
 	if len(envMap) > 0 {
 		envKeys := make([]string, 0, len(envMap))
 		for k := range envMap {
@@ -640,8 +634,8 @@ func stripOwnedTokens(tokens []string, ledger *ArgLedger) []string {
 		return tokens
 	}
 	// Match longest sequences first so composite fragments don't partially match.
-	// Remove AT MOST ONE occurrence per recorded fragment so a user's hand-written
-	// duplicate flag (e.g. `-no-reboot`) is preserved (M13).
+	// Remove at most one occurrence per recorded fragment so a user's hand-written
+	// duplicate flag (e.g. `-no-reboot`) is preserved.
 	sort.Slice(seqs, func(i, j int) bool {
 		return len(seqs[i]) > len(seqs[j])
 	})
@@ -673,11 +667,31 @@ func tokensEqual(a, b []string) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		if a[i] != b[i] && unquoteShellToken(a[i]) != unquoteShellToken(b[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// reims-ctl can add shell quotes when it renders stored arguments. Compare
+// their contents without changing the original spelling of unowned tokens.
+func unquoteShellToken(token string) string {
+	if len(token) < 2 || token[0] != token[len(token)-1] {
+		return token
+	}
+	quote, value := token[0], token[1:len(token)-1]
+	switch quote {
+	case '\'':
+		if !strings.ContainsRune(value, '\'') {
+			return value
+		}
+	case '"':
+		if !strings.ContainsAny(value, "\\\"") {
+			return value
+		}
+	}
+	return token
 }
 
 // SplitShellTokens splits a QEMU extra-args string preserving quoted tokens.

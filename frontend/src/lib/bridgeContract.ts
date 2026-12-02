@@ -1,4 +1,4 @@
-// Plugin UI bridge contract, bridgeApi 1.0 (docs/plugin-architecture.md §5.6, §6.3).
+// Plugin UI bridge contract, bridgeApi 1.0 (see docs/plugin-architecture.md).
 //
 // Sandboxed plugin views and panels talk to the host only through these
 // postMessage envelopes. Stable methods and events are implemented and covered

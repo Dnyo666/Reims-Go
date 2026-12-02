@@ -57,10 +57,11 @@ func TestVMCloseConfirmation(t *testing.T) {
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		result := make(chan error, 1)
+		name := fmt.Sprintf("%s-%d", tc.name, os.Getpid())
 		go func() {
-			result <- exerciseVMCloseDialog(ctx, owner, tc.name, tc.button, tc.canSuspend)
+			result <- exerciseVMCloseDialog(ctx, owner, name, tc.button, tc.canSuspend)
 		}()
-		choice, err := ConfirmVMClose(ctx, owner, tc.name, i18n.ZhCN, "dark", tc.canSuspend)
+		choice, err := ConfirmVMClose(ctx, owner, name, i18n.ZhCN, "dark", tc.canSuspend)
 		deadline := ctx.Err()
 		cancel()
 		if probeErr := <-result; probeErr != nil || err != nil || choice != tc.want || deadline != nil {

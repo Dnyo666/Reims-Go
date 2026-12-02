@@ -20,7 +20,7 @@ interface Props {
 const SECRET_MASK = '••••••••'
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-/** Lazy-loaded JSON Schema form renderer supporting x-secret, x-effect, x-scope (§6.2, §8.1, §10). */
+/** Lazy-loaded JSON Schema form renderer supporting x-secret, x-effect, and x-scope. */
 export const SchemaForm: React.FC<Props> = ({
   locale, schema, values, scopeFilter, groupFilter, onChange, hideGroupHeader,
 }) => {

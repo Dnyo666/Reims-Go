@@ -36,6 +36,8 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		"guest_only_after_switch", "cold_guest_only", "cold_304", "empty_text_and_png_fallback",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lockShellFixture(t)
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\n" + agent[start:end] + clipboardShellFixture

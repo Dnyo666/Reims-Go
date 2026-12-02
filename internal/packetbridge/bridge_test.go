@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 func TestBridgeAFUnixPeerAuth(t *testing.T) {
@@ -18,7 +20,7 @@ func TestBridgeAFUnixPeerAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := socketdir.New(t)
 	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +50,38 @@ func TestBridgeAFUnixPeerAuth(t *testing.T) {
 	if err := b.WaitConnected(waitCtx); err != nil {
 		t.Fatalf("AF_UNIX peer auth failed: %v", err)
 	}
+}
+
+func TestBridgeClosePreservesReplacementSocket(t *testing.T) {
+	dir := socketdir.New(t)
+	cfg := Config{SocketPath: filepath.Join(dir, "b.sock")}
+	listener, err := openBridgeListener(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Bridge{cfg: cfg, listener: listener, ctx: ctx, cancel: cancel}
+	// 让旧接收任务在监听端点关闭后仍待退出，形成真实的关闭和重连交错。
+	b.wg.Add(1)
+	closed := make(chan struct{})
+	go func() { b.Close(); close(closed) }()
+	<-ctx.Done()
+	b.mu.Lock()
+	b.mu.Unlock()
+	replacement, err := net.Listen("unix", cfg.SocketPath)
+	if err != nil {
+		b.wg.Done()
+		<-closed
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	b.wg.Done()
+	<-closed
+	conn, err := net.DialTimeout("unix", cfg.SocketPath, time.Second)
+	if err != nil {
+		t.Fatalf("旧通道关闭删除了新通道的端点: %v", err)
+	}
+	conn.Close()
 }
 
 func TestForwardLocalNonBlockingWhenPeerStalled(t *testing.T) {

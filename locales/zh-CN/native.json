@@ -315,9 +315,10 @@
   },
   "err.update_relaunch": "新版本已安装，但没能自动重新打开，请手动启动 Reims-Go",
   "err.commit_memory": {
-    "message": "内存不够启动：这台虚拟机要 {need, number, .0} GB，Windows 现在只能再分配 {avail, number, .1} GB。关掉一些程序再试，或在设置里把内存改为 {rec, number, .0} GB",
+    "message": "内存不够启动：这台虚拟机需要 {need, number, .0} GB（客体内存 {mem, number, .0} GB 加运行开销），Windows 现在最多还能分配 {avail, number, .1} GB（已算上页面文件可自动扩展的部分）。关掉一些程序再试，或在设置里把内存改为 {rec, number, .0} GB",
     "$params": [
       "need",
+      "mem",
       "avail",
       "rec"
     ]
@@ -325,6 +326,8 @@
   "err.whpx_missing": "未启用 Windows 虚拟机监控程序平台（WHPX）。在「宿主机」页启用 WHPX 并重启 Windows 后再启动虚拟机",
   "err.whpx_no_hypervisor": "Windows Hypervisor 虚拟化引擎未激活（与磁盘空间无关）。确认 BIOS 已开启 Intel VT-x / AMD SVM，在「宿主机」页启用 WHPX，以管理员运行 bcdedit /set hypervisorlaunchtype auto，然后重启 Windows",
   "err.whpx_unsupported": "当前系统不支持 Windows 虚拟机监控程序平台（WHPX），需要 Windows 10 1803 或更高版本",
+  "vmstart.nested_vmx.invalid": "无法读取嵌套虚拟化设置。虚拟机将按默认 CPU 设置启动。",
+  "vmstart.nested_vmx.unavailable": "当前 Windows 宿主机和中断控制器设置无法启用嵌套虚拟化。",
   "installer.paused": {
     "message": "已暂停。再次运行 `reims-go installer download {ver}` 会从中断处继续。",
     "$params": [
@@ -461,7 +464,7 @@
     ]
   },
   "validate.memory_exceeds_commit": {
-    "message": "分配内存 {mem, number, .0}G 超出 Windows 提交上限（含页面文件共 {limit, number, .1} GB）；请设为 {rec, number, .0}G 或更低",
+    "message": "分配内存 {mem, number, .0}G 超出 Windows 提交上限（含页面文件可扩展到的大小，共 {limit, number, .1} GB）；请设为 {rec, number, .0}G 或更低",
     "$params": [
       "mem",
       "limit",

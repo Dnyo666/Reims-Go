@@ -1,4 +1,4 @@
-// Checks the UI and bridge contracts (docs/plugin-architecture.md §5.1, §5.6, §6.3)
+// Checks the UI and bridge contracts (see docs/plugin-architecture.md)
 // and writes ui-contract.json / bridge-contract.json for plugin authors.
 //
 // Rule "public means implemented": every stable part, state attribute, slot and

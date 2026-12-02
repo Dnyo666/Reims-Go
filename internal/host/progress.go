@@ -1,4 +1,4 @@
-// Package progress defines task progress shared by host services and engine adapters.
+// Task progress types shared by host services and engine adapters.
 package host
 
 type Kind string

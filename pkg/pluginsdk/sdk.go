@@ -1,7 +1,6 @@
-// Package pluginsdk provides a lightweight, zero-dependency Go SDK for writing
-// external L3 Sidecar plugins (and guest VM drivers such as Linux) for Reims-Go.
-// Communication uses Content-Length framed JSON-RPC 2.0 over stdin/stdout while
-// diagnostics/logs write to stderr (docs/plugin-architecture.md §8, §12 Phase 3).
+// Package pluginsdk provides a zero-dependency Go SDK for external L3 Sidecar
+// plugins communicating via Content-Length framed JSON-RPC 2.0 over stdin/stdout
+// while writing diagnostics and logs to stderr.
 package pluginsdk
 
 import (

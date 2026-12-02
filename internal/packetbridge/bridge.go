@@ -384,9 +384,7 @@ func (b *Bridge) Close() {
 
 	releaseBridgeFromHub(b.hub, b)
 	b.wg.Wait()
-	if b.cfg.SocketPath != "" {
-		_ = os.Remove(b.cfg.SocketPath)
-	}
+	// UnixListener.Close 已删除所属端点，不能再删除可能已被新通道复用的路径。
 }
 
 func (b *Bridge) accept() {

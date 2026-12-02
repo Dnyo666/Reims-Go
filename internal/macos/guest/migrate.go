@@ -14,9 +14,9 @@ import (
 // retiredIDs are historical plugin IDs whose macOS state moves to ID.
 var retiredIDs = []string{LegacyInstallGuideID}
 
-// MigrateState applies the v2 metadata migration in memory. Explicit values
-// already stored on the macOS plugin win, then explicit former core values,
-// then defaults. All records are changed together before one atomic save.
+// MigrateState moves retired plugin records and former core macOS settings to ID
+// in memory. Explicit values already stored on the macOS plugin win, then explicit
+// former core values, then defaults. All records are changed before one atomic save.
 func MigrateState(st *plugin.StateFile) bool {
 	if st == nil {
 		return false

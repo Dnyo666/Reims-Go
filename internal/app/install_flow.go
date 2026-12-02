@@ -1,8 +1,7 @@
 package app
 
-// Finishing an offline install (roadmap M2.3): take the installer out and turn
-// the network back on, which an offline install keeps off so its installer
-// downloads no update (`reims-ctl create --help`, upstream 3731afd).
+// Finishing an offline install ejects the attached installer and re-enables
+// guest networking (`reims-ctl create --help`, upstream 3731afd).
 
 import (
 	"context"
@@ -18,12 +17,8 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// recoveryPickerMarkerFile tracks OpenCore ShowPicker state managed by
-// reims-go's recovery-mode toggle inside the VM directory:
-//   - "want":    EnterRecovery ran while VM was running; apply --boot-selection=true before next start.
-//   - "on":      --boot-selection=true is active on opencore.qcow2.
-//   - "restore": FinishInstall ran while VM was running; apply --boot-selection=false before next start.
-//   - "":        Normal direct boot (file absent).
+// isRecoveryModeActive reports whether d has an installer attached or an
+// active/scheduled OpenCore boot-picker marker ("on" or "want").
 func isRecoveryModeActive(d reims.VMDetail) bool {
 	if d.HasInstaller {
 		return true
@@ -104,10 +99,9 @@ func (a *App) EnterRecovery(name string) error {
 	return nil
 }
 
-// EnterRecovery enables OpenCore's boot picker (--boot-selection=true) so the
-// VM can boot macOS's built-in Recovery volume without needing an external
-// installer image (upstream reims-util 7867384 sets HideAuxiliary=false).
-// If the VM is running, the change is queued for the next start/restart.
+// enterRecoveryLegacy is the direct reims-ctl fallback when the lifecycle
+// router is unconfigured; it enables OpenCore's boot picker (--boot-selection=true)
+// immediately when stopped or queues a "want" marker when running.
 func (a *App) enterRecoveryLegacy(name string) error {
 	c, err := a.client()
 	if err != nil {

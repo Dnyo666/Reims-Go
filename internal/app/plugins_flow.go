@@ -63,8 +63,8 @@ func (a *App) initPlugins() {
 	safeMode := a.launch.SafeMode
 	a.mu.Unlock()
 
-	// Idempotent fallback for embedders that construct a Manager directly;
-	// normal startup already ran this as data layout v2 in dataroot.Open.
+	// Idempotent fallback for tests or embedders that construct a Manager directly;
+	// normal startup already ran this as data layout v3 in dataroot.Open.
 	if err := guest.MigrateFiles(dataRoot); err != nil {
 		a.emitLog("plugin", "Could not migrate macOS guest state: "+err.Error())
 		return

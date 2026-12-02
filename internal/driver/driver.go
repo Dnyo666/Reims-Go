@@ -1,6 +1,4 @@
-// Package driver defines the generic guest VM driver abstraction and router
-// (docs/plugin-architecture.md §5.3). Existing macOS/reims VMs are served by
-// builtin.driver.reims-macos with zero migration.
+// Package driver defines the generic guest VM driver contract and router.
 package driver
 
 import (
@@ -356,7 +354,7 @@ func (rt *Router) DriverByID(id string) (Driver, error) {
 }
 
 // ListAllVMs merges VM listings from all active drivers and appends any VM
-// directory under vmRootDir whose owning driver is currently unavailable (§4.2, §5.3).
+// under declared VM roots whose owning driver is currently unavailable.
 func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 	seen := make(map[string]bool)
 	var out []VMInfo

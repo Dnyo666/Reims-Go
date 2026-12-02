@@ -1,4 +1,4 @@
-// Package redact provides host-wide secret and identifier redaction.
+// Host-wide secret and hardware-identifier redaction helpers.
 package host
 
 import (
@@ -15,7 +15,7 @@ var (
 	reLogTokenKV  = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|GITHUB_TOKEN|access_token|auth_token|token|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)
 )
 
-// Line removes identifiers and credentials before one line is emitted or exported.
+// RedactLine removes identifiers and credentials before a line is emitted or exported.
 func RedactLine(line string) string {
 	line = reLogMac.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogSerialKV.ReplaceAllString(line, "${1}[redacted]")
@@ -26,7 +26,7 @@ func RedactLine(line string) string {
 	return line
 }
 
-// Text applies Line across a multi-line log or JSON text block.
+// RedactText applies RedactLine across a multi-line log or JSON text block.
 func RedactText(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {

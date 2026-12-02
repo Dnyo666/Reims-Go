@@ -74,6 +74,9 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	defer a.localizeNetworkError(&err)
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
 	unlock := a.lockVMNetwork(opts.Name)
 	defer unlock()
 	cur, err := a.GetVMDetail(opts.Name)
@@ -125,7 +128,7 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 		if err != nil {
 			return err
 		}
-		_, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
+		locked, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
 		if err != nil {
 			return err
 		}
@@ -133,6 +136,11 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 		if reims.HasCtlSetChanges(opts) {
 			if err := c.Set(context.Background(), opts, w, w); err != nil {
 				a.emitVMLog(opts.Name, "Set error: "+err.Error())
+				return err
+			}
+		}
+		if opts.NestedVirt != nil {
+			if err := vmstart.SaveVMNestedVirt(locked.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
 				return err
 			}
 		}
@@ -170,6 +178,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 		}
 		if opts.Borderless != nil && *opts.Borderless != cur.Borderless {
 			diffs = append(diffs, PendingChange{Field: "borderless", From: fmt.Sprintf("%v", cur.Borderless), To: fmt.Sprintf("%v", *opts.Borderless)})
+		}
+		if opts.NestedVirt != nil && *opts.NestedVirt != cur.NestedVirt {
+			diffs = append(diffs, PendingChange{Field: "nested_virt", From: fmt.Sprintf("%v", cur.NestedVirt), To: fmt.Sprintf("%v", *opts.NestedVirt)})
 		}
 		if opts.Audio != nil && *opts.Audio != cur.Audio {
 			diffs = append(diffs, PendingChange{Field: "audio", From: fmt.Sprintf("%v", cur.Audio), To: fmt.Sprintf("%v", *opts.Audio)})
@@ -598,9 +609,9 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 
 func (a *App) stopPacketBridge(name string) {
 	a.packetMu.Lock()
+	defer a.packetMu.Unlock()
 	bridge := a.packetBridges[name]
 	delete(a.packetBridges, name)
-	a.packetMu.Unlock()
 	if bridge != nil {
 		bridge.Close()
 	}
@@ -608,10 +619,10 @@ func (a *App) stopPacketBridge(name string) {
 
 func (a *App) closePacketBridges() {
 	a.packetMu.Lock()
+	defer a.packetMu.Unlock()
 	a.packetBridgesStopped = true
 	bridges := a.packetBridges
 	a.packetBridges = nil
-	a.packetMu.Unlock()
 	for _, bridge := range bridges {
 		bridge.Close()
 	}

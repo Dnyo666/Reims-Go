@@ -12,8 +12,8 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// getInstallGuideManager returns the active builtin.install-guide manager when
-// the plugin is enabled, or nil when disabled or unavailable.
+// getInstallGuideManager returns the active VM-window install guide manager
+// provided by builtin.guest.macos, or nil when disabled.
 func (a *App) getInstallGuideManager() *installguide.Manager {
 	a.mu.Lock()
 	mgr := a.pluginMgr
@@ -29,8 +29,7 @@ func (a *App) getInstallGuideManager() *installguide.Manager {
 	return gm
 }
 
-// installGuideEnabled reports whether the VM-window installation guide builtin
-// plugin is currently active.
+// installGuideEnabled reports whether the VM-window installation guide service is active.
 func (a *App) installGuideEnabled() bool {
 	return a.getInstallGuideManager() != nil
 }

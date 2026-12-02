@@ -369,7 +369,7 @@ func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go plugin disable <id>")
 		}
-		// Load in safeMode so a broken external plugin never prevents disabling it (M9).
+		// Load in safeMode so a broken external plugin never prevents disabling it.
 		mgr, _, err := openCLIPluginManager(cfg, true)
 		if err != nil {
 			return err

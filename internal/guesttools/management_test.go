@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 func buildTestDHCPFrame(opts []byte) []byte {
@@ -121,7 +123,7 @@ func TestStripManagementRoutes(t *testing.T) {
 }
 
 func TestManagementRelayUnixAuth(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketdir.New(t)
 	outSock := filepath.Join(dir, "o.sock")
 	inSock := filepath.Join(dir, "i.sock")
 	if len(outSock) > 100 {
@@ -208,5 +210,44 @@ func TestManagementRelayUnixAuth(t *testing.T) {
 	codes := parseDHCPOptionCodes(got)
 	if !bytes.Equal(codes, []byte{53, 1}) {
 		t.Fatalf("forwarded DHCP options = %v, want [53 1] (router/DNS stripped)", codes)
+	}
+}
+
+func TestManagementClosePreservesReplacementSockets(t *testing.T) {
+	dir := socketdir.New(t)
+	outSock, inSock := filepath.Join(dir, "o.sock"), filepath.Join(dir, "i.sock")
+	r, err := newManagementRelay(outSock, inSock, 0, 0, dir, "unused-qemu", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 保留一个退出中的任务，确保新监听创建在旧监听已关闭、旧 close 尚未返回之间。
+	r.wg.Add(1)
+	closed := make(chan struct{})
+	go func() { r.close(); close(closed) }()
+	<-r.ctx.Done()
+	r.mu.Lock()
+	r.mu.Unlock()
+	var replacements []net.Listener
+	for _, path := range []string{outSock, inSock} {
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			r.wg.Done()
+			<-closed
+			for _, previous := range replacements {
+				previous.Close()
+			}
+			t.Fatal(err)
+		}
+		replacements = append(replacements, listener)
+		defer listener.Close()
+	}
+	r.wg.Done()
+	<-closed
+	for _, path := range []string{outSock, inSock} {
+		conn, err := net.DialTimeout("unix", path, time.Second)
+		if err != nil {
+			t.Fatalf("旧中继关闭删除了新中继端点: %v", err)
+		}
+		conn.Close()
 	}
 }

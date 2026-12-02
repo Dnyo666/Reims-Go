@@ -115,12 +115,7 @@ func (r *managementRelay) close() {
 	r.mu.Unlock()
 
 	r.wg.Wait()
-	if r.outSock != "" {
-		_ = os.Remove(r.outSock)
-	}
-	if r.inSock != "" {
-		_ = os.Remove(r.inSock)
-	}
+	// UnixListener.Close 已删除所属端点，不再按路径删除后来重建的通道。
 }
 
 func (r *managementRelay) acceptInput() {
@@ -382,9 +377,9 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 func (s *Server) StopManagementNetwork(vmName string) {
 	key := normalizeVMRegistryKey(vmName)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	relay := s.management[key]
 	delete(s.management, key)
-	s.mu.Unlock()
 	if relay != nil {
 		relay.close()
 	}
