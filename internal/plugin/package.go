@@ -1116,7 +1116,11 @@ func validateDiskContributions(m Manifest, rootDir string) error {
 }
 
 func safeJoin(root, rel string) (string, error) {
-	cleanRoot := filepath.Clean(root)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve root path: %w", err)
+	}
+	cleanRoot := filepath.Clean(absRoot)
 	joined := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
 	if !pathWithinRoot(cleanRoot, joined) {
 		return "", fmt.Errorf("path traversal blocked: %q", rel)
