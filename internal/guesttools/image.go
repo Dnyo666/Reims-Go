@@ -453,13 +453,17 @@ report_status() {
 
 read_local_clipboard() {
     out_file="$1"
+    read_failed=0
     if ! cinfo=$(osascript -e 'clipboard info' 2>/dev/null); then
         echo "empty"
+        if [ "${2:-}" = sync ]; then return 1; fi
         return 0
     fi
     case "$cinfo" in
         *utf8*|*"Unicode text"*|*string*)
-            if pbpaste >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
+            if ! pbpaste >"$out_file" 2>/dev/null; then
+                read_failed=1
+            elif [ -s "$out_file" ]; then
                 echo "text"
                 return 0
             fi
@@ -475,6 +479,7 @@ read_local_clipboard() {
                 echo "png"
                 return 0
             fi
+            read_failed=1
             ;;
     esac
     case "$cinfo" in
@@ -497,9 +502,16 @@ read_local_clipboard() {
                 fi
             fi
             rm -f "$tiff_tmp"
+            read_failed=1
             ;;
     esac
     echo "empty"
+    if [ "${2:-}" = sync ] && [ "$read_failed" = 1 ]; then return 1; fi
+}
+
+read_clipboard_change_count() {
+    clip_cc=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount' 2>/dev/null) || clip_cc=""
+    case "$clip_cc" in ""|*[!0-9]*) clip_cc="" ;; esac
 }
 
 write_local_png() {
@@ -512,6 +524,24 @@ local_clip_hash() {
         text) hash_file "$2" ;;
         empty) echo "empty" ;;
     esac
+}
+
+read_clipboard_for_sync() {
+    read_ok=1
+    read_cc=""
+    if ! read_kind=$(read_local_clipboard "$clip_in" sync); then
+        read_ok=0
+        read_hash=empty
+        return 0
+    fi
+    read_hash=$(local_clip_hash "$read_kind" "$clip_in")
+    # Only associate the snapshot with a count if it stayed stable through the read.
+    if [ -n "$1" ]; then
+        read_clipboard_change_count
+        if [ "$1" = "$clip_cc" ]; then
+            read_cc="$1"
+        fi
+    fi
 }
 
 clip_header() {
@@ -530,6 +560,8 @@ clip_header() {
 }
 
 last_local_hash=""
+synced_local_cc=""
+synced_local_kind=""
 last_server_hash=""
 last_server_seq=""
 tick=0
@@ -625,8 +657,18 @@ sync_clipboard() {
     clip_out="$TMP_DIR/clip_out"
     hdr_out="$TMP_DIR/clip_hdr"
 
-    local_kind=$(read_local_clipboard "$clip_in")
-    cur_hash=$(local_clip_hash "$local_kind" "$clip_in")
+    read_clipboard_change_count
+    cur_cc="$clip_cc"
+    if [ -n "$cur_cc" ] && [ "$cur_cc" = "$synced_local_cc" ] && [ -n "$last_local_hash" ]; then
+        read_cc="$cur_cc"
+        local_kind="$synced_local_kind"
+        cur_hash="$last_local_hash"
+    else
+        synced_local_cc=""
+        read_clipboard_for_sync "$cur_cc"
+        local_kind="$read_kind"
+        cur_hash="$read_hash"
+    fi
     release_clip_lock
     post_conflict=0
 
@@ -645,12 +687,16 @@ sync_clipboard() {
         case "$code" in
             200)
                 last_local_hash="$cur_hash"
+                synced_local_cc="$read_cc"
+                synced_local_kind="$local_kind"
                 last_server_hash=$(clip_header x-clip-hash)
                 last_server_seq=$(clip_header x-clip-seq)
                 return 0
                 ;;
             204|413)
                 last_local_hash="$cur_hash"
+                synced_local_cc="$read_cc"
+                synced_local_kind="$local_kind"
                 if [ -z "$last_server_seq" ]; then
                     last_server_hash=""
                 fi
@@ -684,10 +730,18 @@ sync_clipboard() {
                 release_clip_lock
                 return 0
             fi
-            post_get_kind=$(read_local_clipboard "$clip_in")
-            post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
-            if [ "$post_get_hash" != "$cur_hash" ]; then
+            read_clipboard_change_count
+            if [ -n "$read_cc" ] && [ "$clip_cc" = "$read_cc" ]; then
+                read_ok=1
+                read_kind="$local_kind"
+                read_hash="$cur_hash"
+            else
+                read_clipboard_for_sync "$clip_cc"
+            fi
+            post_get_hash="$read_hash"
+            if [ "$read_ok" = 0 ] || [ "$post_get_hash" != "$cur_hash" ]; then
                 [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
+                synced_local_cc=""
                 last_server_seq="$new_seq"
                 release_clip_lock
                 return 0
@@ -698,11 +752,14 @@ sync_clipboard() {
                 else
                     pbcopy <"$clip_out" 2>/dev/null || { release_clip_lock; sleep 2; return 0; }
                 fi
-                post_get_kind=$(read_local_clipboard "$clip_in")
-                post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
+                read_clipboard_change_count
+                read_clipboard_for_sync "$clip_cc"
+                post_get_hash="$read_hash"
             fi
             release_clip_lock
             last_local_hash="$post_get_hash"
+            synced_local_cc="$read_cc"
+            synced_local_kind="$read_kind"
             last_server_hash="$new_hash"
             last_server_seq="$new_seq"
             ;;
@@ -721,6 +778,10 @@ sync_clipboard() {
                 if [ "$post_conflict" = 1 ] && [ -z "$new_hash" ]; then
                     last_local_hash="$cur_hash"
                 fi
+            fi
+            if [ "$last_local_hash" = "$cur_hash" ]; then
+                synced_local_cc="$read_cc"
+                synced_local_kind="$local_kind"
             fi
             ;;
         503)

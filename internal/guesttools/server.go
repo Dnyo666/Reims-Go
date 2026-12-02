@@ -954,6 +954,17 @@ func (s *Server) readClipboardState(wantImage bool) (ClipPayload, uint32, error)
 	return payload, seq, err
 }
 
+func (s *Server) readClipboardForSync(wantImage bool) (ClipPayload, uint32, string, error) {
+	if clip, ok := s.clip.(interface {
+		// The returned data is immutable and can be passed to io.Writer.
+		readClipboardForSync(bool) (ClipPayload, uint32, string, error)
+	}); ok {
+		return clip.readClipboardForSync(wantImage)
+	}
+	payload, seq, err := s.readClipboardState(wantImage)
+	return payload, seq, "", err
+}
+
 func setClipboardSeq(w http.ResponseWriter, seq uint32) {
 	w.Header().Set("X-Clip-Seq", strconv.FormatUint(uint64(seq), 10))
 }
@@ -1011,7 +1022,7 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 
 			wantImage := wantsImage && policy.SyncImages
-			payload, seq, err := s.readClipboardState(wantImage)
+			payload, seq, h, err := s.readClipboardForSync(wantImage)
 			if err != nil {
 				atomic.AddUint64(&s.clipStatsErr, 1)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1020,7 +1031,9 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			syncable := payload.Kind == ClipText || (payload.Kind == ClipPNG &&
 				wantImage && len(payload.Data) <= policy.MaxImageBytes)
 			if syncable {
-				h := payloadHash(payload)
+				if h == "" {
+					h = payloadHash(payload)
+				}
 				unchanged := since == h && (!hasSinceSeq || seq == uint32(sinceSeq))
 				if !unchanged || time.Until(deadline) <= 0 {
 					setClipboardSeq(w, seq)
@@ -1106,11 +1119,12 @@ func (s *Server) postClipboard(w http.ResponseWriter, r *http.Request, vmName st
 	}
 	payload := ClipPayload{Kind: ClipText, Data: body}
 	if isImage {
-		if !IsPNG(body) {
+		png, ok := TrimPNG(body)
+		if !ok {
 			http.Error(w, "clipboard payload must be a valid PNG", http.StatusBadRequest)
 			return
 		}
-		payload.Kind = ClipPNG
+		payload = ClipPayload{Kind: ClipPNG, Data: png}
 	} else {
 		if !utf8.Valid(body) {
 			http.Error(w, "clipboard payload must be valid UTF-8", http.StatusBadRequest)

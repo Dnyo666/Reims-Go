@@ -2,6 +2,6 @@
   "group": "fixes",
   "order": 0,
   "authors": ["reiasu2"],
-  "zh": "修复 Windows 宿主机与 macOS 虚拟机之间的剪贴板同步失效问题，包括重复复制和挂起恢复后的失效。请在虚拟机内重新安装 Guest Tools 以升级到 `v11`。",
-  "en": "Fix clipboard sync between a Windows host and a macOS VM, including failures after copying the same content again or resuming a suspended VM. Reinstall Guest Tools inside the VM to upgrade to `v11`."
+  "zh": "修复 Windows 宿主机与 macOS 虚拟机之间的剪贴板同步失效问题，包括重复复制和挂起恢复后的失效。剪贴板内容未变时，同步会跳过重复读取和处理图片。请在虚拟机内重新安装 Guest Tools 以升级到 `v11`。",
+  "en": "Fix clipboard sync between a Windows host and a macOS VM, including failures after copying the same content again or resuming a suspended VM. Sync skips repeated image reads and processing while the clipboard stays unchanged. Reinstall Guest Tools inside the VM to upgrade to `v11`."
 }

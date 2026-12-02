@@ -2,6 +2,8 @@ package guesttools
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,26 +38,71 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		t.Fatal("POST must guard empty positional arguments under Bash 3.2 set -u")
 	}
 	textInput := scriptSection(t, agent, "text_input_loop() {", "\ntext_input_loop &")
+	hashing := scriptSection(t, agent, "hash_file() {", "update_desktop_link() {")
 	_, mainLoop, _ := strings.Cut(agent, "\ntext_input_loop &")
+
+	t.Run("hashing", func(t *testing.T) {
+		t.Parallel()
+		lockShellFixture(t)
+		tmp := t.TempDir()
+		data := []byte("first line\nsecond line\x00\xff")
+		if err := os.WriteFile(filepath.Join(tmp, "payload"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(tmp, "hash-test.sh")
+		code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\n" + hashing
+		if runtime.GOOS == "windows" {
+			// Git Bash ships sha256sum in place of macOS shasum.
+			code += "shasum() { [ \"$1/$2\" = -a/256 ] || return 1; shift 2; sha256sum ${1+\"$@\"}; }\n"
+		}
+		code += "hash_file payload\nhash_png_file payload\n"
+		if err := os.WriteFile(script, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, sh, script)
+		cmd.Dir = tmp
+		out, err := cmd.CombinedOutput()
+		want := fmt.Sprintf("%x\n%x\n", sha256.Sum256(data), sha256.Sum256(append([]byte("png:"), data...)))
+		if err != nil || string(out) != want {
+			t.Fatalf("clipboard hashes: got %q, want %q, error %v", out, want, err)
+		}
+	})
 
 	for _, group := range []struct {
 		name  string
 		cases []string
 	}{
-		{"sync_basic", []string{
-			"failed_png", "failed_text", "missing_hash", "reencoded_png",
+		{"download", []string{"failed_png", "failed_text", "missing_hash", "reencoded_png"}},
+		{"download_during_copy", []string{
 			"guest_changes_during_get", "cold_guest_changes_during_get", "cold_lock_during_get", "repeat_host_copy",
-			"conflict", "conflict_skipped_host", "oversized", "disabled_upload", "post_error",
 		}},
-		{"sync_edge", []string{
-			"guest_only_after_switch", "repeat_after_direction_switch", "cold_guest_only", "cold_304",
-			"empty_text_and_png_fallback", "unreadable_clipboard", "non_text_clipboard", "empty_text_clipboard", "failed_pbpaste",
-			"stale_lock", "lock_during_get", "live_lock", "dead_lock",
+		{"upload_conflicts", []string{"conflict", "conflict_skipped_host"}},
+		{"upload_errors", []string{"oversized", "disabled_upload", "post_error"}},
+		{"direction_switch", []string{"guest_only_after_switch", "repeat_after_direction_switch"}},
+		{"initial_sync", []string{"cold_guest_only", "cold_304"}},
+		{"local_formats", []string{
+			"empty_text_and_png_fallback", "unreadable_clipboard", "non_text_clipboard", "empty_text_clipboard",
 		}},
-		{"worker_and_input", []string{
-			"clipboard_worker", "clipboard_disabled", "clipboard_reenabled",
-			"input_failed", "input_restores_text", "input_restores_png", "input_restores_empty",
-			"input_restores_tiff", "input_preserves_new_copy", "input_exits_with_lock",
+		{"locking", []string{"stale_lock", "lock_during_get", "live_lock", "dead_lock"}},
+		{"static_count", []string{"static_tiff", "static_png", "host_image_while_static"}},
+		{"changing_count", []string{"new_local_png", "change_during_read", "change_during_get"}},
+		{"count_after_write", []string{"change_after_write", "injection_restores_png"}},
+		{"upload_retries", []string{"retry_conflict", "retry_server_error", "retry_transport_error"}},
+		{"settled_uploads", []string{"settled_conflict", "settled_oversized", "settled_disabled"}},
+		{"unavailable_count", []string{"count_unavailable", "count_invalid", "count_failed"}},
+		{"read_recovery", []string{"info_failed_with_count", "failed_pbpaste", "read_failure_text"}},
+		{"image_read_recovery", []string{"read_failure_png", "read_failure_tiff_export", "read_failure_tiff_sips"}},
+		{"failed_download_recheck", []string{
+			"recheck_failure_png", "recheck_failure_tiff_export", "recheck_failure_tiff_sips",
+		}},
+		{"worker", []string{"clipboard_worker", "clipboard_disabled", "clipboard_reenabled"}},
+		{"input_restore", []string{
+			"input_restores_text", "input_restores_png", "input_restores_empty", "input_restores_tiff",
+		}},
+		{"input_errors_and_conflicts", []string{
+			"input_failed", "input_preserves_new_copy", "input_exits_with_lock",
 		}},
 	} {
 		t.Run(group.name, func(t *testing.T) {
@@ -65,7 +112,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
 				agent[start:end] + textInput + clipboardShellFixture
-			if group.name == "worker_and_input" {
+			if group.name == "worker" {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}
 			code += "\n)\nfor scenario do\n    printf '%s\\n' \"$scenario\"\n    run_case \"$scenario\"\ndone\n"
@@ -101,8 +148,11 @@ REIMS_TOKEN=token
 printf A > local_value
 : > calls
 : > copies
+: > clip_work
 local_info="Unicode text"
 flags=""
+failure_kind=""
+fail_during_get=0
 get_code=200
 get_hash=B
 get_seq=8
@@ -121,9 +171,22 @@ read_file() {
     done < "$1"
     printf '%s' "$line"
 }
-hash_file() { IFS= read -r value < "$1" || :; printf '%s' "$value"; }
+bump_clipboard_count() {
+    if [ -f change_count ]; then
+        printf '%s\n' "$(($(read_file change_count) + 1))" > change_count
+    fi
+}
+hash_file() {
+    printf 'sha\n' >> clip_work
+    value=""
+    IFS= read -r value < "$1" || :
+    printf '%s' "$value"
+}
 hash_png_file() { printf 'png:'; hash_file "$1"; }
-pbpaste() { hash_file local_value; [ "$flags" != failed_pbpaste ]; }
+pbpaste() {
+    read_file local_value
+    [ "$flags" != failed_pbpaste ] && { [ "$failure_kind" != text ] || [ ! -f read_failure ]; }
+}
 pbcopy() {
     [ "$flags" != fail ] && [ "$flags" != input_failed ] || return 1
     if [ "$flags" = input_exits_with_lock ]; then
@@ -133,12 +196,28 @@ pbcopy() {
     printf '%s' "$value" > local_value
     rm -f reencoded
     printf 'text\n' >> copies
+    bump_clipboard_count
 }
 osascript() {
     case "$2" in
+        JavaScript)
+            expect "$1/$3/$4" '-l/-e/ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount'
+            [ ! -f change_count ] || read_file change_count
+            case "$flags" in
+                count_invalid) printf '1x\n' ;;
+                count_failed) printf '12\n'; return 1 ;;
+            esac
+            ;;
         'clipboard info')
+            printf 'info\n' >> clip_work
             [ "$flags" != unreadable_clipboard ] || return 1
-            if [ -f reencoded ]; then
+            if [ -f read_failure ]; then
+                case "$failure_kind" in
+                    png) printf 'PNGf\n' ;;
+                    tiff_*) printf 'TIFF\n' ;;
+                    text) printf 'Unicode text\n' ;;
+                esac
+            elif [ -f reencoded ]; then
                 printf 'PNGf\n'
             elif [ "$flags" = input_restores_tiff ] && [ -s copies ]; then
                 printf 'Unicode text\n'
@@ -152,23 +231,38 @@ osascript() {
             case "$6" in
                 *PNGf*)
                     [ -f reencoded ] || return 1
-                    hash_file local_value > "$out_file"
+                    read_file local_value > "$out_file"
+                    if [ "$flags" = change_during_read ] ||
+                        { [ "$flags" = change_after_write ] && [ -f wrote_png ]; }; then
+                        printf C > local_value
+                        bump_clipboard_count
+                    fi
                     ;;
-                *TIFF*) printf 'tiff' > "$tiff_tmp" ;;
+                *TIFF*)
+                    [ "$failure_kind" != tiff_export ] || [ ! -f read_failure ] || return 1
+                    printf 'tiff' > "$tiff_tmp"
+                    ;;
             esac
             ;;
         'set the clipboard'*)
             [ "$flags" != fail ] || return 1
             case "$2" in
-                *'as TIFF picture'*) hash_file "$TMP_DIR/txt_clip_bak" > local_value; : > restored_tiff; return ;;
-                *txt_clip_bak*) hash_file "$TMP_DIR/txt_clip_bak" > local_value ;;
+                *'as TIFF picture'*) read_file "$TMP_DIR/txt_clip_bak" > local_value; : > restored_tiff; return ;;
+                *txt_clip_bak*) read_file "$TMP_DIR/txt_clip_bak" > local_value ;;
                 *) printf 'B-reencoded' > local_value ;;
             esac
             : > reencoded
+            : > wrote_png
+            bump_clipboard_count
             ;;
     esac
 }
-sips() { : > sips_called; printf 'tiff-converted' > "$6"; }
+sips() {
+    printf 'sips\n' >> clip_work
+    : > sips_called
+    [ "$failure_kind" != tiff_sips ] || [ ! -f read_failure ] || return 1
+    printf 'tiff-converted' > "$6"
+}
 curl() {
     method=GET
     headers=""
@@ -228,16 +322,22 @@ curl() {
             return
         fi
         if [ "$post_code" = 200 ]; then
-            hash_file "$body" > host_value
+            read_file "$body" > host_value
         fi
         printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\n' "$post_hash" "$post_seq" > "$headers"
+        [ "$post_code" != 000 ] || return 1
         printf '%s' "$post_code"
     else
         printf '%s %s\n' "$method" "$url" >> calls
         printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\nX-Clip-Kind: %s\r\n' "$get_hash" "$get_seq" "$get_kind" > "$headers"
         printf '%s' "$get_value" > "$output"
-        if [ "$flags" = guest_change ]; then
+        if [ "$fail_during_get" = 1 ]; then
             printf C > local_value
+            : > read_failure
+            bump_clipboard_count
+        elif [ "$flags" = guest_change ]; then
+            printf C > local_value
+            bump_clipboard_count
         elif [ "$flags" = inject_during_get ]; then
             date +%s > "$INJECT_LOCK"
             printf injected > local_value
@@ -274,6 +374,178 @@ methods() {
 }
 
 case "$1" in
+    read_failure_*)
+        failure_kind="${1#read_failure_}"
+        get_code=304
+        printf '11\n' > change_count
+        : > read_failure
+        sync_clipboard
+        expect "$synced_local_cc/$last_local_hash" /empty
+        expect "$(methods)" GET
+        rm read_failure
+        case "$failure_kind" in
+            png) : > reencoded; post_hash=png:A; expected_value=A ;;
+            tiff_*) local_info=TIFF; post_hash=png:tiff-converted; expected_value=tiff-converted ;;
+            text) post_hash=A; expected_value=A ;;
+        esac
+        sync_clipboard
+        expect "$(methods)/$(read_file host_value)/$synced_local_cc/$last_local_hash" "GET,POST/$expected_value/11/$post_hash"
+        ;;
+    recheck_failure_*)
+        failure_kind="${1#recheck_failure_}"
+        fail_during_get=1
+        : > local_value
+        printf '11\n' > change_count
+        sync_clipboard
+        expect "$synced_local_cc/$last_local_hash/$last_server_hash/$last_server_seq" /empty//8
+        expect "$(methods)/$(read_file local_value)/$(read_file change_count)" GET/C/12
+        [ ! -s copies ]
+        [ ! -d "$CLIP_LOCK" ]
+        ;;
+    static_tiff|static_png|host_image_while_static|new_local_png|change_during_read|change_during_get|change_after_write|injection_restores_png|retry_*|settled_*|count_*|info_failed_with_count)
+        get_code=304
+        : > reencoded
+        printf '11\n' > change_count
+        case "$1" in
+            static_tiff|host_image_while_static)
+                rm reencoded
+                local_info=TIFF
+                ;;
+            count_unavailable|count_invalid|count_failed)
+                rm change_count
+                flags="$1"
+                ;;
+            info_failed_with_count) flags=unreadable_clipboard ;;
+            change_during_read) flags="$1" ;;
+        esac
+        sync_clipboard
+        case "$1" in
+            static_tiff|host_image_while_static)
+                expect "$(paste -sd ',' clip_work)" info,sips,sha
+                expect "$synced_local_cc/$synced_local_kind/$last_local_hash" 11/png/png:tiff-converted
+                ;;
+            count_*)
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$synced_local_cc" ""
+                ;;
+            info_failed_with_count)
+                expect "$(paste -sd ',' clip_work)" info
+                expect "$synced_local_cc/$last_local_hash" /empty
+                ;;
+            change_during_read)
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$synced_local_cc/$last_local_hash/$(read_file change_count)" /png:A/12
+                ;;
+            *)
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$synced_local_cc/$synced_local_kind/$last_local_hash" 11/png/png:A
+                ;;
+        esac
+        : > clip_work
+        case "$1" in
+            static_tiff|static_png)
+                sync_clipboard
+                sync_clipboard
+                [ ! -s clip_work ]
+                expect "$(methods)" GET,GET,GET
+                ;;
+            host_image_while_static|change_after_write)
+                get_code=200
+                get_kind=png
+                get_hash=png:B
+                if [ "$1" = change_after_write ]; then flags="$1"; fi
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha
+                if [ "$1" = host_image_while_static ]; then
+                    expect "$synced_local_cc/$last_local_hash" 12/png:B-reencoded
+                    get_code=304
+                    : > clip_work
+                    sync_clipboard
+                    [ ! -s clip_work ]
+                    expect "$(methods)" GET,GET,GET
+                else
+                    expect "$synced_local_cc/$last_local_hash/$(read_file change_count)" /png:B-reencoded/13
+                    flags=""
+                    : > clip_work
+                    sync_clipboard
+                    expect "$(paste -sd ',' clip_work)" info,sha
+                    expect "$(methods)/$(read_file host_value)/$synced_local_cc" GET,GET,POST/C/13
+                fi
+                ;;
+            change_during_get)
+                get_code=200
+                flags=guest_change
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$synced_local_cc/$last_local_hash/$(read_file local_value)" /png:A/C
+                flags=""
+                sync_clipboard
+                expect "$(methods)/$(read_file host_value)/$synced_local_cc" GET,GET,POST/C/12
+                ;;
+            new_local_png|change_during_read|info_failed_with_count)
+                flags=""
+                if [ "$1" = new_local_png ]; then
+                    printf C > local_value
+                    bump_clipboard_count
+                fi
+                post_hash=png:C
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$(methods)/$(read_file host_value)/$synced_local_cc" "GET,POST/$(read_file local_value)/$(read_file change_count)"
+                ;;
+            injection_restores_png)
+                flags=input_restores_png
+                load_conf() { if [ -f input_polled ]; then exit; fi; }
+                (text_input_loop)
+                expect "$(read_file local_value)/$(read_file change_count)" A/13
+                : > clip_work
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha
+                expect "$(methods)/$synced_local_cc" GET,ack,GET/13
+                : > clip_work
+                sync_clipboard
+                [ ! -s clip_work ]
+                ;;
+            retry_*|settled_*)
+                printf C > local_value
+                bump_clipboard_count
+                case "$1" in
+                    retry_conflict|settled_conflict) post_code=409 ;;
+                    retry_server_error) post_code=500 ;;
+                    retry_transport_error) post_code=000 ;;
+                    settled_oversized) post_code=413 ;;
+                    settled_disabled) post_code=204; get_code=204 ;;
+                esac
+                if [ "$1" = settled_conflict ]; then get_hash=""; fi
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha
+                : > clip_work
+                post_code=200
+                post_hash=png:C
+                case "$1" in
+                    retry_*)
+                        expect "$synced_local_cc/$last_local_hash" /png:A
+                        sync_clipboard
+                        expect "$(paste -sd ',' clip_work)" info,sha
+                        expect "$(methods)/$(read_file host_value)" GET,POST,GET,POST/C
+                        ;;
+                    settled_*)
+                        expect "$synced_local_cc/$last_local_hash" 12/png:C
+                        sync_clipboard
+                        [ ! -s clip_work ]
+                        expect "$(methods)" GET,POST,GET,GET
+                        ;;
+                esac
+                expect "$synced_local_cc/$last_local_hash" 12/png:C
+                ;;
+            count_*)
+                sync_clipboard
+                sync_clipboard
+                expect "$(paste -sd ',' clip_work)" info,sha,info,sha
+                expect "$(methods)/$synced_local_cc" GET,GET,GET/
+                ;;
+        esac
+        ;;
     failed_png|failed_text|missing_hash)
         [ "$1" != failed_png ] || get_kind=png
         last_local_hash=A
@@ -532,7 +804,10 @@ case "$1" in
         flags="$1"
         case "$1" in
             non_text_clipboard) local_info="picture" ;;
-            empty_text_clipboard) : > local_value ;;
+            empty_text_clipboard)
+                : > local_value
+                printf '11\n' > change_count
+                ;;
         esac
         last_local_hash=previous
         get_code=304
@@ -540,6 +815,11 @@ case "$1" in
         expect "$(read_local_clipboard ./clip_in)" empty
         expect "$(methods)" GET
         [ ! -f host_value ]
+        if [ "$1" = empty_text_clipboard ]; then
+            last_local_hash=empty
+            sync_clipboard
+            expect "$synced_local_cc/$last_local_hash" 11/empty
+        fi
         ;;
     clipboard_worker)
         text_input_loop() { :; }

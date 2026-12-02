@@ -29,6 +29,8 @@ var (
 	procSetClipboardData           = user32.NewProc("SetClipboardData")
 	procIsClipboardFormatAvail     = user32.NewProc("IsClipboardFormatAvailable")
 	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
+	procGetClipboardOwner          = user32.NewProc("GetClipboardOwner")
+	procGetOpenClipboardWindow     = user32.NewProc("GetOpenClipboardWindow")
 	procRegisterClipboardFormatW   = user32.NewProc("RegisterClipboardFormatW")
 
 	kernel32         = syscall.NewLazyDLL("kernel32.dll")
@@ -69,6 +71,7 @@ type clipboardCache struct {
 	seq      uint32
 	hasImage bool
 	payload  ClipPayload
+	hash     string
 }
 
 type clipboardWindowMessage struct {
@@ -308,31 +311,44 @@ func (c *OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error)
 	return c.cache.read(wantImage, c.SequenceNumber, c.readClipboardSnapshot)
 }
 
+func (c *OSClipboard) readClipboardForSync(wantImage bool) (ClipPayload, uint32, string, error) {
+	return c.cache.readForSync(wantImage, c.SequenceNumber, c.readClipboardSnapshot, payloadHash)
+}
+
 func (c *clipboardCache) read(wantImage bool, sequence func() uint32, readSnapshot func(bool) (clipboardSnapshot, uint32, error)) (ClipPayload, uint32, error) {
+	payload, seq, _, err := c.readForSync(wantImage, sequence, readSnapshot, payloadHash)
+	payload.Data = bytes.Clone(payload.Data)
+	return payload, seq, err
+}
+
+func (c *clipboardCache) readForSync(wantImage bool, sequence func() uint32, readSnapshot func(bool) (clipboardSnapshot, uint32, error), hashPayload func(ClipPayload) string) (ClipPayload, uint32, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	curSeq := sequence()
 	if curSeq != 0 && c.valid && c.seq == curSeq && (c.hasImage || !wantImage) {
 		if !wantImage && c.payload.Kind == ClipPNG {
-			return ClipPayload{Kind: ClipEmpty}, curSeq, nil
+			return ClipPayload{Kind: ClipEmpty}, curSeq, "", nil
 		}
-		payload := c.payload
-		payload.Data = bytes.Clone(payload.Data)
-		return payload, curSeq, nil
+		return c.payload, curSeq, c.hash, nil
 	}
 
 	snap, seq, err := readSnapshot(wantImage)
 	if err != nil {
-		return ClipPayload{}, seq, err
+		return ClipPayload{}, seq, "", err
 	}
 	payload := snap.payload()
+	var hash string
+	if payload.Kind != ClipEmpty {
+		hash = hashPayload(payload)
+	}
 	if !(payload.Kind == ClipEmpty && snap.imageReadFailed) && seq != 0 && seq == sequence() {
 		c.valid = true
 		c.seq = seq
 		c.hasImage = wantImage
-		c.payload = ClipPayload{Kind: payload.Kind, Data: bytes.Clone(payload.Data)}
+		c.payload = payload
+		c.hash = hash
 	}
-	return payload, seq, nil
+	return payload, seq, hash, nil
 }
 
 func (c *OSClipboard) readClipboardSnapshot(wantImage bool) (clipboardSnapshot, uint32, error) {
@@ -447,8 +463,9 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 
 	c.cache.mu.Lock()
 	defer c.cache.mu.Unlock()
+	var cacheSeq uint32
 	err = onClipboardThread(func(hwnd uintptr) error {
-		return withOpenClipboard(hwnd, func() error {
+		if err := withOpenClipboard(hwnd, func() error {
 			seq = c.SequenceNumber()
 			if baseSeq != nil && seq != *baseSeq {
 				return errClipboardConflict
@@ -465,11 +482,49 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 					item.handle = 0 // The system now owns the handle.
 				}
 			}
-			seq = c.SequenceNumber()
 			return writeErr
+		}); err != nil {
+			return err
+		}
+		// Closing the clipboard can synthesize formats and advance the sequence.
+		seq, cacheSeq = clipboardSequenceAfterWrite(hwnd, c.SequenceNumber, func() (uintptr, uintptr) {
+			owner, _, _ := procGetClipboardOwner.Call()
+			openWin, _, _ := procGetOpenClipboardWindow.Call()
+			return owner, openWin
 		})
+		return nil
 	})
-	c.cache.valid = false
-	c.cache.payload = ClipPayload{}
+	c.cache.updateAfterWrite(payload, cacheSeq, err, c.SequenceNumber)
 	return seq, err
+}
+
+func clipboardSequenceAfterWrite(hwnd uintptr, sequence func() uint32, windows func() (uintptr, uintptr)) (seq, cacheSeq uint32) {
+	s1 := sequence()
+	owner, openWin := windows()
+	s2 := sequence()
+	if s1 != 0 && s1 == s2 && owner == hwnd && openWin == 0 {
+		return s1, s1
+	}
+	if s2 != 0 {
+		return s2, 0
+	}
+	return s1, 0
+}
+
+// updateAfterWrite runs with the cache locked across the clipboard write.
+func (c *clipboardCache) updateAfterWrite(payload ClipPayload, seq uint32, err error, sequence func() uint32) {
+	c.valid = false
+	c.payload = ClipPayload{}
+	c.hash = ""
+	if err != nil || payload.Kind != ClipPNG || seq == 0 || seq != sequence() {
+		return
+	}
+	// Match the bytes returned by a clipboard read, including trimming padding.
+	if png, ok := TrimPNG(payload.Data); ok {
+		c.payload = ClipPayload{Kind: ClipPNG, Data: bytes.Clone(png)}
+		c.hash = payloadHash(c.payload)
+		c.seq = seq
+		c.hasImage = true
+		c.valid = true
+	}
 }
