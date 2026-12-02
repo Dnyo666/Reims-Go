@@ -34,7 +34,7 @@ flowchart TB
 
 L3 插件可在清单 `contributes.channels` 中声明 `jsonl` 通道。桌面端的 `plugin connect` 经 Windows 当前用户限定的命名管道转发消息，不开放 TCP 或 HTTP MCP 监听。官方 `reims.agent` 插件实现 MCP 工具、VM 状态与桌面控制，以及通过 SSH/SFTP 的客体命令和文件传输。
 
-Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，不向插件返回明文。
+Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。开机、登录和切换显示时画面可能是纯色，此时截图照常返回该帧并标记 `blank`，插件据此继续等待，而不是当作失败。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，不向插件返回明文。
 
 ## 生命周期、参数账本与资源预算
 
