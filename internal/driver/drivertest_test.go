@@ -146,6 +146,7 @@ func TestSidecarDriversPassTheContractSuite(t *testing.T) {
 	h := fakedriver.NewHarness(t)
 	hosted := h.Add("hosted", "test.fake.hosted", "test.driver.hosted")
 	process := h.Add("process", "test.fake.process", "test.driver.process")
+	console := h.Add("hosted-console", "test.fake.console", "test.driver.console")
 	drivertest.Run(t, drivertest.Config{
 		Driver:     suiteAdapter{hosted},
 		PeerDriver: suiteAdapter{process},
@@ -153,6 +154,54 @@ func TestSidecarDriversPassTheContractSuite(t *testing.T) {
 	})
 	// The process driver passes the suite on its own as well.
 	drivertest.Run(t, drivertest.Config{Driver: suiteAdapter{process}, VMName: "process-vm", Settle: 10 * time.Second})
+	// A driver that serves its own console also passes the console checks.
+	drivertest.Run(t, drivertest.Config{Driver: consoleSuiteAdapter{suiteAdapter{console}}, VMName: "console-vm", Settle: 10 * time.Second})
+}
+
+// consoleSuiteAdapter adds the driver console to the contract suite adapter.
+type consoleSuiteAdapter struct{ suiteAdapter }
+
+func (a consoleSuiteAdapter) console() (driver.ConsoleDriver, error) {
+	cd, ok := a.d.(driver.ConsoleDriver)
+	if !ok {
+		return nil, errors.New("driver has no console")
+	}
+	return cd, nil
+}
+
+func (a consoleSuiteAdapter) ConsoleScreenshot(ctx context.Context, name, path string) error {
+	cd, err := a.console()
+	if err != nil {
+		return err
+	}
+	_, err = cd.ConsoleScreenshot(ctx, name, driver.ConsoleScreenshotRequest{Path: path})
+	return err
+}
+
+func (a consoleSuiteAdapter) ConsolePointer(ctx context.Context, name string, req drivertest.ConsolePointerRequest) error {
+	cd, err := a.console()
+	if err != nil {
+		return err
+	}
+	return cd.ConsolePointer(ctx, name, driver.ConsolePointerRequest{
+		Action: req.Action, X: req.X, Y: req.Y, Width: req.Width, Height: req.Height, Button: req.Button,
+	})
+}
+
+func (a consoleSuiteAdapter) ConsoleKey(ctx context.Context, name, key string, modifiers []string) error {
+	cd, err := a.console()
+	if err != nil {
+		return err
+	}
+	return cd.ConsoleKey(ctx, name, driver.ConsoleKeyRequest{Key: key, Modifiers: modifiers})
+}
+
+func (a consoleSuiteAdapter) ConsoleType(ctx context.Context, name, text string) (int, error) {
+	cd, err := a.console()
+	if err != nil {
+		return 0, err
+	}
+	return cd.ConsoleType(ctx, name, text)
 }
 
 func TestNewSidecarDriverImplementsStorageExactlyForDeclaredCapabilities(t *testing.T) {

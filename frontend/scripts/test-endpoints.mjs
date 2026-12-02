@@ -117,6 +117,17 @@ test('hosted VMs never offer window, fullscreen, affinity, screenshot or typing'
   assert.equal(hosted.snapshot, true)
 })
 
+test('a hosted VM offers screenshots and typing only when its driver serves a console', () => {
+  const withConsole = lib.vmFeatures({ driver_id: 'acme.wsl', capabilities: ['hosted', 'console'] })
+  assert.equal(withConsole.screenshot, true)
+  assert.equal(withConsole.sendText, true)
+  assert.equal(withConsole.window, false)
+  assert.equal(withConsole.fullscreen, false)
+  const without = lib.vmFeatures({ driver_id: 'acme.wsl', capabilities: ['hosted'] })
+  assert.equal(without.screenshot, false)
+  assert.equal(without.sendText, false)
+})
+
 test('the live VM info takes volatile fields from the polled list entry', () => {
   const item = {
     name: 'dev', driver_id: 'acme.wsl', dir: '', state: 'running',

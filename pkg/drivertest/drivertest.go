@@ -322,6 +322,13 @@ func Run(t *testing.T, cfg Config) {
 	t.Run("UnknownVMAndInvalidCreate", func(t *testing.T) { runErrors(t, &cfg) })
 	t.Run("Lifecycle", func(t *testing.T) { runLifecycle(t, &cfg) })
 	t.Run("StorageLogsAndPhase", func(t *testing.T) { runStorage(t, &cfg) })
+	if cd, ok := d.(ConsoleSuiteDriver); ok {
+		t.Run("Console", func(t *testing.T) {
+			cleanup(t, d, name)
+			runConsole(t, &cfg, cd)
+			cleanup(t, d, name)
+		})
+	}
 	if cfg.PeerDriver != nil {
 		t.Run("SameNameIsolation", func(t *testing.T) { runIsolation(t, &cfg) })
 	}

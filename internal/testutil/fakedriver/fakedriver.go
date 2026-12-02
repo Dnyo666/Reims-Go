@@ -53,7 +53,10 @@ type engine struct {
 	vms      map[string]*vm
 }
 
-func (e *engine) hosted() bool { return e.mode == "hosted" }
+func (e *engine) hosted() bool { return e.mode == "hosted" || e.mode == "hosted-console" }
+
+// consoleServed is true for the mode whose driver serves its own console.
+func (e *engine) consoleServed() bool { return e.mode == "hosted-console" }
 
 func (e *engine) ref(name string) pluginsdk.VMRef {
 	return pluginsdk.VMRef{DriverID: e.driverID, Name: name}
@@ -314,6 +317,9 @@ func (e *engine) resize(name string) (drivertest.DiskResizeResult, error) {
 
 // Capabilities lists what the fake driver of a mode declares in its manifest.
 func Capabilities(mode string) []string {
+	if mode == "hosted-console" {
+		return []string{"hosted", "console", "snapshot", "cow_clone", "resize"}
+	}
 	if mode == "hosted" {
 		return []string{"hosted", "snapshot", "cow_clone", "resize"}
 	}
@@ -397,7 +403,18 @@ func MaybeServe() {
 		return drivertest.DiskCompactResult{Path: r.Name + ".vhdx"}, nil
 	})
 	handle("driver/logs", func(req, json.RawMessage) (any, error) { return map[string]any{"content": "log"}, nil })
-	handle("driver/phase", func(req, json.RawMessage) (any, error) { return map[string]any{"phase": "normal"}, nil })
+	handle("driver/phase", func(r req, _ json.RawMessage) (any, error) {
+		// A test makes a VM report another phase by writing it to <vm dir>/phase.
+		if dir := e.dir(r.Name); dir != "" {
+			if raw, err := os.ReadFile(filepath.Join(dir, "phase")); err == nil {
+				return map[string]any{"phase": strings.TrimSpace(string(raw))}, nil
+			}
+		}
+		return map[string]any{"phase": "normal"}, nil
+	})
+	if e.consoleServed() {
+		e.serveConsole(srv)
+	}
 	_ = srv.Serve(context.Background())
 	os.Exit(0)
 }

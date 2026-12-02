@@ -75,8 +75,8 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
     resize: hasCap(caps, 'resize'),
     affinity: hasCap(caps, 'affinity') && !hosted,
     fullscreen: !hosted,
-    screenshot: hasCap(caps, 'qmp') && !hosted,
-    sendText: hasCap(caps, 'qmp') && !hosted,
+    screenshot: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
+    sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
     window: !hosted,
   }

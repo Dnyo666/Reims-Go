@@ -198,35 +198,30 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 		return err
 	}
 	vm, ok := a.polledVMForDriver(info.DriverID, name)
-	if !ok || vm.State != "running" || vm.Dir == "" {
+	if !ok || vm.State != "running" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
-	if !canScreendump(info.Capabilities) {
+	route, err := a.resolveConsoleRoute(info)
+	if err != nil {
 		return fmt.Errorf("screenshots are not available for %s", name)
+	}
+	if route.vm.Directory == "" {
+		route.vm.Directory = vm.Dir
+	}
+	if route.kind == consoleRouteQMP && route.vm.Directory == "" {
+		return fmt.Errorf("VM %s is not running", name)
 	}
 	mu := vmThumbLockForDriver(driverID, name)
 	mu.Lock()
 	defer mu.Unlock()
 
-	a.mu.Lock()
-	tmp := a.cfg.TempDir()
-	a.mu.Unlock()
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		return err
-	}
-	raw := filepath.Join(tmp, "screenshot-"+strings.TrimSuffix(filepath.Base(a.thumbPathForDriver(driverID, name)), ".jpg"))
-	defer os.Remove(raw)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	service, err := a.computerUseService()
-	if err != nil {
-		return err
-	}
-	format, err := service.Screendump(ctx, vm.Dir, raw)
+	raw, format, cleanup, err := a.consoleCapture(ctx, route, 0)
 	if err != nil {
 		return fmt.Errorf("capture screen: %w", err)
 	}
+	defer cleanup()
 	img, err := thumb.Load(raw, format)
 	if err != nil {
 		return fmt.Errorf("decode screen: %w", err)
@@ -257,41 +252,39 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 		return VMThumbnail{}, false
 	}
 	vm, ok := a.polledVMForDriver(info.DriverID, name)
-	if !ok || vm.State != "running" || vm.Dir == "" {
+	if !ok || vm.State != "running" {
 		return VMThumbnail{}, false
 	}
-	if !canScreendump(info.Capabilities) {
+	route, err := a.resolveConsoleRoute(info)
+	if err != nil {
 		return VMThumbnail{}, false
 	}
-	// The user is looking at the VM window itself, not this page: skip the
-	// screendump, which runs on QEMU's main loop and writes a full-size frame
-	// (about 25 MB at 4K) to disk.
-	rootPID := 0
-	if vm.PID != nil {
-		rootPID = *vm.PID
+	if route.vm.Directory == "" {
+		route.vm.Directory = vm.Dir
 	}
-	if host.ForegroundInPIDs(a.vmProcessPIDs(info.Ref(), rootPID)) {
-		return VMThumbnail{}, false
+	if route.kind == consoleRouteQMP {
+		if route.vm.Directory == "" {
+			return VMThumbnail{}, false
+		}
+		// The user is looking at the VM window itself, not this page: skip the
+		// screendump, which runs on QEMU's main loop and writes a full-size frame
+		// (about 25 MB at 4K) to disk.
+		rootPID := 0
+		if vm.PID != nil {
+			rootPID = *vm.PID
+		}
+		if host.ForegroundInPIDs(a.vmProcessPIDs(info.Ref(), rootPID)) {
+			return VMThumbnail{}, false
+		}
 	}
-	a.mu.Lock()
-	tmp := a.cfg.TempDir()
-	a.mu.Unlock()
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		return VMThumbnail{}, false
-	}
-	raw := filepath.Join(tmp, "screendump-"+strings.TrimSuffix(filepath.Base(path), ".jpg"))
-	defer os.Remove(raw)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	service, err := a.computerUseService()
+	raw, format, cleanup, err := a.consoleCapture(ctx, route, thumbWidth)
 	if err != nil {
 		return VMThumbnail{}, false
 	}
-	format, err := service.Screendump(ctx, vm.Dir, raw)
-	if err != nil {
-		return VMThumbnail{}, false
-	}
+	defer cleanup()
 	img, err := thumb.LoadPreview(raw, format, thumbWidth)
 	if err != nil || img == nil {
 		return VMThumbnail{}, false

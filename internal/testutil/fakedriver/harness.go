@@ -66,6 +66,9 @@ func (h *Harness) Add(mode, pluginID, driverID string) driver.Driver {
 		ID: driverID, Name: plugin.LocalizedText{EnUS: driverID}, RuntimeKind: "external",
 		Capabilities: Capabilities(mode), PluginID: pluginID,
 	}
+	if mode == "hosted-console" {
+		contrib.ConsoleEndpoint = "driver"
+	}
 	var drv driver.Driver
 	if err := h.Registry.Register(plugin.PluginDef{
 		Manifest: plugin.Manifest{

@@ -151,7 +151,7 @@ var ThemeIconNames = []string{
 // GuestDriverFieldCatalog lists `guestDrivers[]` fields whose host support is
 // not stable. Fields not listed here are stable.
 var GuestDriverFieldCatalog = map[string]ContractStatus{
-	"consoleEndpoint": ContractExperimental, // console router: not implemented yet
+	"consoleEndpoint": ContractStable, // console router: qmp proxy or a driver-served console
 	"pasteCombo":      ContractStable,
 	"keymap":          ContractStable,
 }
@@ -171,7 +171,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"driver.hosted":               ContractStable,
 	"host.vm.spawn.ref":           ContractStable,
 	"host.vm.reportState":         ContractStable,
-	"driver.console":              ContractExperimental,
+	"driver.console":              ContractStable,
 	"host.download":               ContractExperimental,
 	"host.elevate.request":        ContractExperimental,
 	"host.secret.materialize":     ContractExperimental,

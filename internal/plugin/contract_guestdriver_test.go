@@ -13,12 +13,13 @@ func TestHostFeaturesAdvertiseGuestDriverContract(t *testing.T) {
 	for _, want := range []string{
 		"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted",
 		"driver.runtimeKind.external", "driver.pasteCombo", "driver.keymap", "host.vm.spawn.ref", "host.vm.reportState",
+		"driver.console",
 	} {
 		if !has[want] {
 			t.Errorf("stable feature %s is not advertised", want)
 		}
 	}
-	for _, unwanted := range []string{"driver.console", "host.download", "host.elevate.request", "host.secret.materialize"} {
+	for _, unwanted := range []string{"host.download", "host.elevate.request", "host.secret.materialize"} {
 		if has[unwanted] {
 			t.Errorf("experimental feature %s is advertised", unwanted)
 		}
@@ -70,20 +71,16 @@ func TestValidateManifestGuestDriverFields(t *testing.T) {
 	}
 }
 
-func TestContractFindingsFlagExperimentalConsoleEndpoint(t *testing.T) {
-	plain := ContractFindings(guestDriverManifest(nil), nil)
-	for _, f := range plain {
-		if f.Check == "contract-experimental" {
-			t.Fatalf("a driver without consoleEndpoint got an experimental finding: %+v", f)
+func TestDriverConsoleEndpointIsAStableContract(t *testing.T) {
+	for _, mutate := range []func(*GuestDriverContribution){
+		nil,
+		func(g *GuestDriverContribution) { g.ConsoleEndpoint = "driver" },
+		func(g *GuestDriverContribution) { g.ConsoleEndpoint = "qmp" },
+	} {
+		for _, f := range ContractFindings(guestDriverManifest(mutate), nil) {
+			if f.Check == "contract-experimental" {
+				t.Fatalf("consoleEndpoint got an experimental finding: %+v", f)
+			}
 		}
-	}
-	found := false
-	for _, f := range ContractFindings(guestDriverManifest(func(g *GuestDriverContribution) { g.ConsoleEndpoint = "driver" }), nil) {
-		if f.Check == "contract-experimental" && strings.Contains(f.Target, "vendor.driver.lab") && f.Severity == ScanSeverityPending {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("consoleEndpoint was not reported as experimental")
 	}
 }

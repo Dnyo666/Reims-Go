@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/thumb"
 )
 
@@ -78,7 +78,7 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if strings.TrimSpace(req.Setting) == "" {
 		return nil, errors.New("secret setting name is required")
 	}
-	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, _, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if len(secret) == 0 || utf8.RuneCountInString(secret) > computerUseMaxTextRunes {
 		return nil, errors.New("secret must contain between 1 and 4000 characters")
 	}
-	count, err := a.injectTextIntoVMWithLogging(vm.Name, vm.Directory, secret, false, true)
+	count, err := a.injectTextIntoVMForDriver(vm.DriverID, vm.Name, vm.Directory, secret, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -361,32 +361,49 @@ func (a *App) authorizedComputerUseHandler(mgr *plugin.Manager, pluginID, permis
 	}
 }
 
-func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
+// resolveComputerUseVM returns the VM and the console route Agent calls use.
+// A VM whose driver serves its own console needs no host process; every other
+// VM must be a running QMP-reachable process.
+func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, consoleRoute, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return driver.VMInfo{}, errors.New("VM reference is required")
+		return driver.VMInfo{}, consoleRoute{}, errors.New("VM reference is required")
 	}
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
 	if err != nil {
-		return driver.VMInfo{}, err
+		return driver.VMInfo{}, consoleRoute{}, err
 	}
-	if driver.CanonicalDriverID(vm.DriverID) != builtin.IDDriverReimsMacOS {
-		return driver.VMInfo{}, fmt.Errorf("computer_use_unavailable: driver %q does not support computer use", vm.DriverID)
+	route, err := a.resolveConsoleRoute(vm)
+	if err != nil {
+		return driver.VMInfo{}, consoleRoute{}, err
 	}
 	current, ok := a.polledVMForDriver(vm.DriverID, vm.Name)
-	if !ok || current.State != "running" || current.PID == nil || *current.PID <= 0 {
-		return driver.VMInfo{}, fmt.Errorf("vm_not_running: VM %q is not running", vm.Name)
+	if !ok || current.State != "running" {
+		return driver.VMInfo{}, consoleRoute{}, fmt.Errorf("vm_not_running: VM %q is not running", vm.Name)
+	}
+	if route.kind == consoleRouteQMP && (current.PID == nil || *current.PID <= 0) {
+		return driver.VMInfo{}, consoleRoute{}, fmt.Errorf("vm_not_running: VM %q is not running", vm.Name)
+	}
+	if vm.Phase == "" {
+		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if phase, err := pr.Phase(pctx, vm.Name); err == nil {
+				vm.Phase = phase
+			}
+			cancel()
+		}
 	}
 	if phase := computerUseVMPhase(vm); phase != "normal" {
-		return driver.VMInfo{}, fmt.Errorf("confirmation_required: VM %q is in %s phase", vm.Name, phase)
+		return driver.VMInfo{}, consoleRoute{}, fmt.Errorf("confirmation_required: VM %q is in %s phase", vm.Name, phase)
 	}
 	if vm.Directory == "" {
 		vm.Directory = current.Dir
 	}
-	if vm.Directory == "" {
-		return driver.VMInfo{}, fmt.Errorf("VM %q has no console directory", vm.Name)
+	if route.kind == consoleRouteQMP && vm.Directory == "" {
+		return driver.VMInfo{}, consoleRoute{}, fmt.Errorf("VM %q has no console directory", vm.Name)
 	}
-	return vm, nil
+	route.vm = vm
+	return vm, route, nil
 }
 
 func (a *App) resolveAuthorizedComputerUseVMInfo(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
@@ -542,6 +559,10 @@ func (a *App) syncComputerUseOwnership(vms []driver.VMListItem) {
 }
 
 func computerUseVMPhase(vm driver.VMInfo) string {
+	switch vm.Phase {
+	case driver.PhaseInstaller, driver.PhaseRecovery:
+		return vm.Phase
+	}
 	if vmInfoBool(vm, "has_installer") {
 		return "installer"
 	}
@@ -576,38 +597,15 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	_, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	service, err := a.computerUseService()
+	path, format, cleanup, err := a.consoleCapture(ctx, route, computerUsePreviewWidth)
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	if a.cfg == nil {
-		a.mu.Unlock()
-		return nil, errors.New("application configuration is unavailable")
-	}
-	tempDir := a.cfg.TempDir()
-	a.mu.Unlock()
-	if err := os.MkdirAll(tempDir, 0o755); err != nil {
-		return nil, err
-	}
-	file, err := os.CreateTemp(tempDir, "computer-use-*.ppm")
-	if err != nil {
-		return nil, err
-	}
-	path := file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return nil, err
-	}
-	defer os.Remove(path)
-	format, err := service.Screendump(ctx, vm.Directory, path)
-	if err != nil {
-		return nil, err
-	}
+	defer cleanup()
 	sourceSize, err := thumb.Size(path, format)
 	if err != nil {
 		return nil, err
@@ -650,37 +648,14 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	_, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	service, err := a.computerUseService()
-	if err != nil {
-		return nil, err
-	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
-	case "move":
-		available, err := service.PointerAvailable(ctx, vm.Directory)
-		if err != nil {
-			return nil, err
-		}
-		if !available {
-			return nil, errors.New("VM has no active absolute pointer")
-		}
-		err = service.MouseMove(ctx, vm.Directory, req.X, req.Y, req.Width, req.Height)
-	case "button":
-		if req.Down == nil {
-			return nil, errors.New("button action requires down")
-		}
-		err = service.MouseButton(ctx, vm.Directory, req.Button, *req.Down)
-	case "click":
-		err = service.MouseClick(ctx, vm.Directory, req.Button)
-	case "scroll":
-		err = service.MouseScroll(ctx, vm.Directory, req.Delta, req.Horizontal)
-	default:
-		return nil, fmt.Errorf("unsupported pointer action %q", req.Action)
-	}
-	if err != nil {
+	if err := a.consolePointer(ctx, route, driver.ConsolePointerRequest{
+		Action: req.Action, X: req.X, Y: req.Y, Width: req.Width, Height: req.Height,
+		Button: req.Button, Down: req.Down, Delta: req.Delta, Horizontal: req.Horizontal,
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
@@ -698,15 +673,11 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, errors.New("key is required")
 	}
-	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	_, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	service, err := a.computerUseService()
-	if err != nil {
-		return nil, err
-	}
-	if err := service.PressKey(ctx, vm.Directory, req.Key, req.Modifiers...); err != nil {
+	if err := a.consoleKey(ctx, route, req.Key, req.Modifiers); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
@@ -726,11 +697,11 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 	if utf8.RuneCountInString(req.Text) > computerUseMaxTextRunes {
 		return nil, fmt.Errorf("text exceeds %d characters", computerUseMaxTextRunes)
 	}
-	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, _, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	n, err := a.injectTextIntoVMWithLogging(vm.Name, vm.Directory, req.Text, false, true)
+	n, err := a.injectTextIntoVMForDriver(vm.DriverID, vm.Name, vm.Directory, req.Text, false, true)
 	if err != nil {
 		return nil, err
 	}

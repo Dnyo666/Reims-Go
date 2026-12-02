@@ -120,8 +120,8 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 	vmDir := knownDir
 	pasteCombo := ""
 	allowGuestTools := isMacOS
-	if vmDir == "" {
-		if isMacOS {
+	if isMacOS {
+		if vmDir == "" {
 			if _, running := a.currentVMPID(ctx, name); !running {
 				return 0, fmt.Errorf("%s is not running", name)
 			}
@@ -130,34 +130,42 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 				return 0, err
 			}
 			vmDir = d.Directory
-		} else {
-			vm, err := a.resolveVMInfo(driverID, name)
-			if err != nil {
-				return 0, err
-			}
-			if vm.State != "running" {
-				return 0, fmt.Errorf("%s is not running", name)
-			}
-			if !canScreendump(vm.Capabilities) || !driver.HasCapability(vm.Capabilities, driver.CapQMP) {
-				return 0, fmt.Errorf("QMP typing is not available for %s", name)
-			}
-			vmDir = vm.Directory
-			canonicalID = driver.CanonicalDriverID(vm.DriverID)
-			allowGuestTools = driver.HasCapability(vm.Capabilities, driver.CapGuestTools)
-			a.mu.Lock()
-			router := a.driverRouter
-			a.mu.Unlock()
-			if router != nil {
-				if drv, err := router.DriverByID(canonicalID); err == nil {
-					if md, ok := drv.(driver.DriverMetadata); ok {
-						pasteCombo = md.PasteCombo()
-					}
-				}
-			}
 		}
-	}
-	if isMacOS {
-		pasteCombo = "" // qmp.SendPasteShortcutCombo falls back to Command+V
+		pasteCombo = "" // the console falls back to Command+V
+	} else {
+		vm, err := a.resolveVMInfo(driverID, name)
+		if err != nil {
+			return 0, err
+		}
+		if vm.State != "running" {
+			return 0, fmt.Errorf("%s is not running", name)
+		}
+		route, err := a.resolveConsoleRoute(vm)
+		if err != nil {
+			return 0, fmt.Errorf("typing is not available for %s: %w", name, err)
+		}
+		canonicalID = driver.CanonicalDriverID(vm.DriverID)
+		if route.kind == consoleRouteDriver {
+			// The driver serves its own console and types for itself.
+			n, err := route.console.ConsoleType(ctx, vm.Name, text)
+			if err != nil {
+				if !suppressLogs {
+					a.emitVMLogForDriver(canonicalID, name, fmt.Sprintf("Typing through the driver console stopped: %v", err))
+				}
+				return n, err
+			}
+			if !fromRemoteIME && !suppressLogs {
+				a.emitVMLogForDriver(canonicalID, name, fmt.Sprintf("Typed %d characters into %s.", n, name))
+			}
+			return n, nil
+		}
+		if vmDir == "" {
+			vmDir = vm.Directory
+		}
+		allowGuestTools = driver.HasCapability(vm.Capabilities, driver.CapGuestTools)
+		if md, ok := a.driverFor(vm).(driver.DriverMetadata); ok {
+			pasteCombo = md.PasteCombo()
+		}
 	}
 	computerUse, err := a.computerUseService()
 	if err != nil {
