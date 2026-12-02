@@ -151,6 +151,8 @@ FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
 FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 DESKTOP_LINK="$HOME/Desktop/ReimsShare"
+CLIP_MOUNT="$APP_DIR/clip_mount"
+CLIP_FALLBACK_DIR="$APP_DIR/clip_files"
 TMP_DIR="$APP_DIR/tmp"
 INJECT_LOCK="$TMP_DIR/injecting"
 DROP_INJECT_LOCK="$TMP_DIR/drop-injecting"
@@ -178,6 +180,7 @@ cleanup() {
     if [ -n "$TEXT_INPUT_PID" ]; then
         kill "$TEXT_INPUT_PID" 2>/dev/null || true
     fi
+    unmount_clip_mount 2>/dev/null || true
     rm -f "$INJECT_LOCK" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -186,8 +189,8 @@ trap 'exit 0' INT TERM
 ` + guestIdentityHelpers + `
 
 load_conf() {
-    if [ -f "/Volumes/REIMSTOOLS/config" ] &&
-        { [ ! -f "$CONF" ] || same_guest_identity "$CONF" "/Volumes/REIMSTOOLS/config"; }; then
+    if [ -f "/Volumes/REIMSTOOLS/config" ] && ( : < "/Volumes/REIMSTOOLS/config" ) 2>/dev/null &&
+        { [ ! -f "$CONF" ] || same_guest_identity "$CONF" "/Volumes/REIMSTOOLS/config" 2>/dev/null; }; then
         cp "/Volumes/REIMSTOOLS/config" "$CONF" 2>/dev/null || true
         chmod 600 "$CONF" 2>/dev/null || true
     fi
@@ -475,6 +478,18 @@ EOF
     fi
 }
 
+unmount_clip_mount() {
+    clip_mp="${CLIP_MOUNT:-${APP_DIR:-$TMP_DIR}/clip_mount}"
+    clip_fb="${CLIP_FALLBACK_DIR:-${APP_DIR:-$TMP_DIR}/clip_files}"
+    if [ -n "${REIMS_VM:-}" ] && type is_reims_dav_mounted >/dev/null 2>&1 &&
+       is_reims_dav_mounted "$clip_mp" "/dav-clip/$(urlencode "$REIMS_VM")/"; then
+        if unmount_shared_folder "$clip_mp"; then
+            rmdir "$clip_mp" 2>/dev/null || true
+        fi
+    fi
+    [ ! -d "$clip_fb" ] || rm -rf "$clip_fb" 2>/dev/null || true
+}
+
 apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
@@ -488,6 +503,18 @@ apply_host_config() {
         clip_enabled="0"
     else
         clip_enabled="1"
+    fi
+    if printf '%s' "$cfg_json" | grep -q '"clipboard_sync_files"[[:space:]]*:[[:space:]]*false'; then
+        clip_sync_files="0"
+    else
+        clip_sync_files="1"
+    fi
+    cfg_clip_dir=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"clipboard_direction"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    [ -n "$cfg_clip_dir" ] && clip_direction="$cfg_clip_dir"
+    cfg_max_file=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"clipboard_max_file_bytes"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    [ -n "$cfg_max_file" ] && clip_max_file_bytes="$cfg_max_file"
+    if [ "${clip_enabled:-1}" != "1" ] || [ "${clip_sync_files:-1}" != "1" ] || [ "${clip_direction:-bidirectional}" = "guest-to-host" ]; then
+        unmount_clip_mount
     fi
     if printf '%s' "$cfg_json" | grep -q '"prevent_sleep"[[:space:]]*:[[:space:]]*true'; then
         if [ -z "$CAFFEINATE_PID" ] || ! kill -0 "$CAFFEINATE_PID" 2>/dev/null; then
@@ -538,6 +565,20 @@ read_local_clipboard() {
     out_file="$1"
     cinfo=$(osascript -e 'clipboard info' 2>/dev/null || true)
     case "$cinfo" in
+        *furl*|*NSFilenamesPboardType*)
+            if [ "${clip_sync_files:-1}" = "1" ]; then
+                rm -f "$out_file"
+                file_kind=$(read_local_files "$out_file")
+                if [ -n "$file_kind" ] && [ -s "$out_file" ]; then
+                    echo "$file_kind"
+                    return 0
+                fi
+            fi
+            echo "empty"
+            return 0
+            ;;
+    esac
+    case "$cinfo" in
         *utf8*|*"Unicode text"*|*string*)
             if pbpaste >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
                 echo "text"
@@ -584,12 +625,455 @@ read_local_clipboard() {
     esac
 }
 
+read_local_files() {
+    clip_mp="${CLIP_MOUNT:-${APP_DIR:-$TMP_DIR}/clip_mount}"
+    clip_fb="${CLIP_FALLBACK_DIR:-${APP_DIR:-$TMP_DIR}/clip_files}"
+    res=$(REIMS_CLIP_OUT_FILE="$1" \
+    REIMS_CLIP_MOUNT_PREFIX="${clip_mp%/}/" \
+    REIMS_CLIP_FALLBACK_PREFIX="${clip_fb%/}/" \
+    osascript -l JavaScript -e '/* reims-read-files */
+(function() {
+  try {
+    ObjC.import("AppKit");
+    ObjC.import("Foundation");
+    var env = $.NSProcessInfo.processInfo.environment;
+    var outPath = ObjC.unwrap(env.objectForKey("REIMS_CLIP_OUT_FILE")) || "";
+    var mountPrefix = ObjC.unwrap(env.objectForKey("REIMS_CLIP_MOUNT_PREFIX")) || "";
+    var fbPrefix = ObjC.unwrap(env.objectForKey("REIMS_CLIP_FALLBACK_PREFIX")) || "";
+    if (!outPath) return "";
+    var pb = $.NSPasteboard.generalPasteboard;
+    var paths = [];
+    var seen = {};
+    function addPath(p) {
+      if (!p || p === "/" || p.indexOf("\n") >= 0 || p.indexOf("\r") >= 0 || p.indexOf("\t") >= 0 || seen[p]) return;
+      seen[p] = true;
+      paths.push(p);
+    }
+    var items = ObjC.unwrap(pb.pasteboardItems);
+    if (items && items.length > 0) {
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var rawURL = ObjC.unwrap(it.stringForType("public.file-url"));
+        if (!rawURL && $.NSPasteboardTypeFileURL) {
+          rawURL = ObjC.unwrap(it.stringForType($.NSPasteboardTypeFileURL));
+        }
+        if (rawURL) {
+          var u = $.NSURL.URLWithString(rawURL);
+          if (u) {
+            var p = "";
+            if (rawURL.indexOf("file:///.file/") === 0) {
+              var fp = u.filePathURL;
+              if (fp) p = ObjC.unwrap(fp.path) || "";
+            }
+            if (!p) p = ObjC.unwrap(u.path) || "";
+            if (p) addPath(String(p));
+          }
+        }
+      }
+    }
+    if (paths.length === 0) {
+      var legacy = ObjC.deepUnwrap(pb.propertyListForType("NSFilenamesPboardType"));
+      if (Array.isArray(legacy)) {
+        for (var j = 0; j < legacy.length; j++) {
+          if (typeof legacy[j] === "string") addPath(legacy[j]);
+        }
+      }
+    }
+    if (paths.length === 0) return "";
+    var fm = $.NSFileManager.defaultManager;
+    var hostedLines = [];
+    var localLines = [];
+    for (var k = 0; k < paths.length; k++) {
+      var p = paths[k];
+      if ((mountPrefix && p.indexOf(mountPrefix) === 0) || (fbPrefix && p.indexOf(fbPrefix) === 0)) {
+        hostedLines.push("hosted\t" + p);
+        continue;
+      }
+      var attrErr = $();
+      var attrs = fm.attributesOfItemAtPathError(p, attrErr);
+      if (!attrs) continue;
+      var ftype = ObjC.unwrap(attrs.objectForKey("NSFileType"));
+      if (ftype === "NSFileTypeSymbolicLink") continue;
+      var kind = "";
+      if (ftype === "NSFileTypeRegular") kind = "f";
+      else if (ftype === "NSFileTypeDirectory") kind = "d";
+      else continue;
+      var sz = Number(ObjC.unwrap(attrs.objectForKey("NSFileSize")) || 0);
+      var dtObj = attrs.objectForKey("NSFileModificationDate");
+      var mtime = 0;
+      if (dtObj) {
+        var dtVal = ObjC.unwrap(dtObj);
+        if (dtVal && typeof dtVal.getTime === "function") {
+          mtime = Math.floor(dtVal.getTime());
+        } else if (typeof dtObj.timeIntervalSince1970 === "number") {
+          mtime = Math.floor(dtObj.timeIntervalSince1970 * 1000);
+        } else if (typeof dtObj.timeIntervalSince1970 === "function") {
+          try { mtime = Math.floor(dtObj.timeIntervalSince1970() * 1000); } catch (_e) {}
+        }
+      }
+      localLines.push(kind + "\t" + sz + "\t" + mtime + "\t" + p);
+    }
+    var out = "";
+    var mode = "";
+    if (localLines.length > 0) {
+      out = localLines.join("\n") + "\n";
+      mode = "files";
+    } else if (hostedLines.length > 0) {
+      out = hostedLines.join("\n") + "\n";
+      mode = "files_hosted";
+    } else {
+      return "";
+    }
+    var writeErr = $();
+    if (!$.NSString.stringWithString(out).writeToFileAtomicallyEncodingError(outPath, true, $.NSUTF8StringEncoding, writeErr)) return "";
+    return mode;
+  } catch (e) {
+    return "err:" + String(e);
+  }
+})();' 2>/dev/null || true)
+    case "$res" in
+        files|files_hosted) printf '%s\n' "$res" ;;
+        err:*) printf 'clipboard read files failed: %s\n' "$res" >&2 ;;
+    esac
+}
+
 write_local_png() {
     osascript -e "set the clipboard to (read (POSIX file \"$1\") as «class PNGf»)" >/dev/null 2>&1
 }
 
+write_local_files_from_manifest() {
+    res=$(REIMS_CLIP_MANIFEST_FILE="$1" REIMS_CLIP_BATCH_DIR="$2" osascript -l JavaScript -e '/* reims-write-files */
+(function() {
+  try {
+    ObjC.import("AppKit");
+    ObjC.import("Foundation");
+    var env = $.NSProcessInfo.processInfo.environment;
+    var mfPath = ObjC.unwrap(env.objectForKey("REIMS_CLIP_MANIFEST_FILE")) || "";
+    var baseDir = ObjC.unwrap(env.objectForKey("REIMS_CLIP_BATCH_DIR")) || "";
+    if (!mfPath || !baseDir) return "err:env";
+    var readErr = $();
+    var raw = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(mfPath, $.NSUTF8StringEncoding, readErr));
+    if (!raw) return "err:read_manifest";
+    var doc = JSON.parse(raw);
+    if (!doc || !Array.isArray(doc.items) || doc.items.length === 0) return "err:bad_manifest";
+    var fm = $.NSFileManager.defaultManager;
+    var urls = $.NSMutableArray.arrayWithCapacity(doc.items.length);
+    var names = [];
+    var baseClean = baseDir.replace(/\/+$/, "");
+    var count = 0;
+    for (var i = 0; i < doc.items.length; i++) {
+      var name = String(doc.items[i] || "");
+      if (!name || name === "." || name === ".." || name.indexOf("/") >= 0 || name.indexOf("\\") >= 0 || name.indexOf("\0") >= 0) {
+        return "err:bad_item";
+      }
+      var full = baseClean + "/" + name;
+      if (!fm.fileExistsAtPath(full)) {
+        var nfd = full.normalize ? full.normalize("NFD") : full;
+        var nfc = full.normalize ? full.normalize("NFC") : full;
+        if (nfd !== full && fm.fileExistsAtPath(nfd)) full = nfd;
+        else if (nfc !== full && fm.fileExistsAtPath(nfc)) full = nfc;
+        else return "err:missing:" + full;
+      }
+      var u = $.NSURL.fileURLWithPath(full);
+      if (!u) return "err:url";
+      urls.addObject(u);
+      names.push(name);
+      count++;
+    }
+    if (count === 0) return "err:empty";
+    var pb = $.NSPasteboard.generalPasteboard;
+    var cc = pb.clearContents;
+    if (typeof cc === "function") {
+      try { pb.clearContents(); } catch (_e) {}
+    }
+    if (!pb.writeObjects(urls)) return "err:write_pb";
+    try {
+      pb.setStringForType(names.join("\n"), "public.utf8-plain-text");
+      var curTypes = ObjC.deepUnwrap(pb.types) || [];
+      var curItems = ObjC.unwrap(pb.pasteboardItems) || [];
+      if (curTypes.indexOf("public.file-url") < 0 || curItems.length !== count) {
+        var cc2 = pb.clearContents;
+        if (typeof cc2 === "function") {
+          try { pb.clearContents(); } catch (_e2) {}
+        }
+        pb.writeObjects(urls);
+      }
+    } catch (_e3) {}
+    return "ok";
+  } catch (e) {
+    return "err:exc:" + String(e);
+  }
+})();' 2>/dev/null || true)
+    if [ "$res" = "ok" ]; then
+        return 0
+    fi
+    [ -z "$res" ] || printf 'clipboard write files failed: %s\n' "$res" >&2
+    return 1
+}
+
+backup_clip_files() {
+    REIMS_CLIP_BAK_FILE="$1" osascript -l JavaScript -e '/* reims-backup-files */
+(function() {
+  try {
+    ObjC.import("AppKit");
+    ObjC.import("Foundation");
+    var outPath = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey("REIMS_CLIP_BAK_FILE")) || "";
+    if (!outPath) return "";
+    var pb = $.NSPasteboard.generalPasteboard;
+    var items = ObjC.unwrap(pb.pasteboardItems);
+    var paths = [];
+    if (items && items.length > 0) {
+      for (var i = 0; i < items.length; i++) {
+        var rawURL = ObjC.unwrap(items[i].stringForType("public.file-url"));
+        if (rawURL) {
+          var u = $.NSURL.URLWithString(rawURL);
+          if (u) {
+            var p = "";
+            if (rawURL.indexOf("file:///.file/") === 0) {
+              var fp = u.filePathURL;
+              if (fp) p = ObjC.unwrap(fp.path) || "";
+            }
+            if (!p) p = ObjC.unwrap(u.path) || "";
+            if (p && p.indexOf("\n") < 0) paths.push(String(p));
+          }
+        }
+      }
+    }
+    if (paths.length === 0) return "";
+    var err = $();
+    if (!$.NSString.stringWithString(paths.join("\n") + "\n").writeToFileAtomicallyEncodingError(outPath, true, $.NSUTF8StringEncoding, err)) return "";
+    return "ok";
+  } catch (_e) { return ""; }
+})();' >/dev/null 2>&1 || true
+    [ -s "$1" ]
+}
+
+restore_clip_files() {
+    REIMS_CLIP_BAK_FILE="$1" osascript -l JavaScript -e '/* reims-restore-files */
+(function() {
+  try {
+    ObjC.import("AppKit");
+    ObjC.import("Foundation");
+    var inPath = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey("REIMS_CLIP_BAK_FILE")) || "";
+    if (!inPath) return "";
+    var err = $();
+    var raw = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(inPath, $.NSUTF8StringEncoding, err)) || "";
+    var lines = raw.split("\n");
+    var fm = $.NSFileManager.defaultManager;
+    var urls = $.NSMutableArray.arrayWithCapacity(lines.length);
+    var names = [];
+    var count = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var p = lines[i];
+      if (!p || !fm.fileExistsAtPath(p)) continue;
+      var u = $.NSURL.fileURLWithPath(p);
+      if (!u) continue;
+      urls.addObject(u);
+      var parts = p.split("/");
+      names.push(parts[parts.length - 1] || p);
+      count++;
+    }
+    if (count === 0) return "";
+    var pb = $.NSPasteboard.generalPasteboard;
+    var cc = pb.clearContents;
+    if (typeof cc === "function") {
+      try { pb.clearContents(); } catch (_e) {}
+    }
+    if (!pb.writeObjects(urls)) return "";
+    try {
+      pb.setStringForType(names.join("\n"), "public.utf8-plain-text");
+      var curTypes = ObjC.deepUnwrap(pb.types) || [];
+      if (curTypes.indexOf("public.file-url") < 0) {
+        var cc2 = pb.clearContents;
+        if (typeof cc2 === "function") {
+          try { pb.clearContents(); } catch (_e2) {}
+        }
+        pb.writeObjects(urls);
+      }
+    } catch (_e3) {}
+    return "ok";
+  } catch (_e) { return ""; }
+})();' >/dev/null 2>&1 || true
+}
+
+clear_local_clipboard() {
+    osascript -l JavaScript -e '/* reims-clear-clip */
+(function() {
+  try {
+    ObjC.import("AppKit");
+    var pb = $.NSPasteboard.generalPasteboard;
+    var cc = pb.clearContents;
+    if (typeof cc === "function") {
+      try { pb.clearContents(); } catch (_e) {}
+    }
+  } catch (_e) {}
+})();' >/dev/null 2>&1 || true
+}
+
+ensure_clip_mount() {
+    clip_mp="${CLIP_MOUNT:-${APP_DIR:-$TMP_DIR}/clip_mount}"
+    [ -n "${REIMS_VM:-}" ] && [ -n "${REIMS_HOST_URL:-}" ] && [ -n "${REIMS_TOKEN:-}" ] || return 1
+    [ ! -L "$clip_mp" ] || return 1
+    clip_route="/dav-clip/$(urlencode "$REIMS_VM")/"
+    if type is_reims_dav_mounted >/dev/null 2>&1 && is_reims_dav_mounted "$clip_mp" "$clip_route"; then
+        return 0
+    fi
+    if type is_drive_mounted >/dev/null 2>&1 && is_drive_mounted "$clip_mp"; then
+        return 1
+    fi
+    command -v mount_webdav >/dev/null 2>&1 || return 1
+    mkdir -p "$clip_mp" || return 1
+    clip_dav_url="${REIMS_HOST_URL%/}$clip_route"
+    if mount_authenticated_webdav -o rdonly,nobrowse -v "ReimsClip" "$clip_dav_url" "$clip_mp" >/dev/null 2>&1 || \
+       mount_authenticated_webdav -o rdonly -v "ReimsClip" "$clip_dav_url" "$clip_mp" >/dev/null 2>&1; then
+        return 0
+    fi
+    rmdir "$clip_mp" 2>/dev/null || true
+    return 1
+}
+
+prune_clip_fallback_dirs() {
+    fb_root="$1"
+    keep_batch="$2"
+    [ -d "$fb_root" ] || return 0
+    # Keep at most the 3 newest fallback batch directories.
+    old_dirs=$(ls -1dt "$fb_root"/b_* 2>/dev/null | awk 'NR > 3 { print }')
+    if [ -n "$old_dirs" ]; then
+        printf '%s\n' "$old_dirs" | while IFS= read -r d; do
+            [ -n "$d" ] && [ "$d" != "$fb_root/$keep_batch" ] && rm -rf "$d" 2>/dev/null || true
+        done
+    fi
+}
+
+apply_remote_clip_files() {
+    mf_file="$1"
+    batch=$(sed -n 's/.*"batch"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-][A-Za-z0-9_-]*\)".*/\1/p' "$mf_file" | head -n 1)
+    [ -n "$batch" ] || return 1
+    exceeds_tar="false"
+    if grep -q '"exceeds_tar_limit"[[:space:]]*:[[:space:]]*true' "$mf_file" 2>/dev/null; then
+        exceeds_tar="true"
+    fi
+    total_bytes=$(sed -n 's/.*"total_bytes"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$mf_file" | head -n 1)
+    max_bytes="${clip_max_file_bytes:-134217728}"
+    clip_mp="${CLIP_MOUNT:-${APP_DIR:-$TMP_DIR}/clip_mount}"
+    dav_batch_ready=0
+    if ensure_clip_mount; then
+        if [ ! -d "$clip_mp/$batch" ]; then
+            ls "$clip_mp" >/dev/null 2>&1 || true
+        fi
+        if [ ! -d "$clip_mp/$batch" ] && type unmount_shared_folder >/dev/null 2>&1; then
+            unmount_shared_folder "$clip_mp" >/dev/null 2>&1 || true
+            ensure_clip_mount || true
+        fi
+        if [ -d "$clip_mp/$batch" ]; then
+            dav_batch_ready=1
+            if write_local_files_from_manifest "$mf_file" "$clip_mp/$batch"; then
+                return 0
+            fi
+        fi
+    fi
+    if [ "$exceeds_tar" != "true" ] && [ "${total_bytes:-0}" -le "$max_bytes" ]; then
+        fb_root="${CLIP_FALLBACK_DIR:-${APP_DIR:-$TMP_DIR}/clip_files}"
+        fb_tar="$TMP_DIR/clip_dl.tar"
+        fb_dir="$fb_root/$batch"
+        rm -rf "$fb_tar" "$fb_dir"
+        mkdir -p "$fb_dir" || return 1
+        dl_code=$(curl -sS -m 60 -o "$fb_tar" -w '%{http_code}' \
+            -H "Authorization: Bearer $REIMS_TOKEN" \
+            "$REIMS_HOST_URL/v1/clipboard?batch=$batch&format=tar" 2>/dev/null) || dl_code=000
+        if [ "$dl_code" = "200" ] && [ -s "$fb_tar" ] && tar -xf "$fb_tar" -C "$fb_dir" 2>/dev/null; then
+            rm -f "$fb_tar"
+            prune_clip_fallback_dirs "$fb_root" "$batch"
+            if write_local_files_from_manifest "$mf_file" "$fb_dir"; then
+                return 0
+            fi
+            return 1
+        elif [ "$dl_code" = "413" ] || [ "$dl_code" = "403" ]; then
+            rm -rf "$fb_tar" "$fb_dir"
+            return 2
+        else
+            rm -rf "$fb_tar" "$fb_dir"
+            return 1
+        fi
+    fi
+    if [ "$dav_batch_ready" -eq 0 ]; then
+        return 2
+    fi
+    return 1
+}
+
+pack_local_files_tar() {
+    manifest_file="$1"
+    out_tar="$2"
+    max_bytes="${clip_max_file_bytes:-134217728}"
+    rm -f "$out_tar"
+    total_bytes=0
+    item_count=0
+    seen_bases=" "
+    set --
+    while IFS="$TAB" read -r fkind fsize _fmtime fpath; do
+        [ -n "$fpath" ] || continue
+        [ -e "$fpath" ] && [ ! -L "$fpath" ] || continue
+        fbase=$(basename "$fpath")
+        fdir=$(dirname "$fpath")
+        [ -n "$fbase" ] && [ "$fbase" != "/" ] && [ "$fbase" != "." ] && [ "$fbase" != ".." ] || continue
+        case "$seen_bases" in
+            *"|$fbase|"*) continue ;;
+        esac
+        if [ "$fkind" = "f" ]; then
+            item_count=$((item_count + 1))
+            total_bytes=$((total_bytes + ${fsize:-0}))
+            if [ "$item_count" -gt 2000 ] || [ "$total_bytes" -gt "$max_bytes" ]; then
+                return 2
+            fi
+        elif [ "$fkind" = "d" ]; then
+            if find -P "$fpath" -type l 2>/dev/null | grep -q .; then
+                return 2
+            fi
+            if find -P "$fpath" -mindepth 8 2>/dev/null | grep -q .; then
+                return 2
+            fi
+            sub_count=$(find -P "$fpath" 2>/dev/null | wc -l | tr -d '[:space:]')
+            item_count=$((item_count + ${sub_count:-1}))
+            if [ "$item_count" -gt 2000 ]; then
+                return 2
+            fi
+            dir_kb=$(du -skP "$fpath" 2>/dev/null | awk '{print $1}')
+            dir_est=$(( ${dir_kb:-0} * 1024 ))
+            if [ "$dir_est" -gt $((max_bytes + 4194304)) ]; then
+                return 2
+            fi
+            total_bytes=$((total_bytes + dir_est))
+        else
+            continue
+        fi
+        seen_bases="${seen_bases}|${fbase}|"
+        set -- ${1+"$@"} -C "$fdir" "./$fbase"
+    done < "$manifest_file"
+    [ "$#" -gt 0 ] || return 2
+    COPYFILE_DISABLE=1 tar -cf "$out_tar" "$@" 2>/dev/null || {
+        rm -f "$out_tar"
+        return 1
+    }
+    [ -s "$out_tar" ] || {
+        rm -f "$out_tar"
+        return 1
+    }
+    tar_bytes=$(wc -c < "$out_tar" | tr -d '[:space:]')
+    if [ "${tar_bytes:-0}" -gt $((max_bytes + 2097152)) ]; then
+        rm -f "$out_tar"
+        return 2
+    fi
+    return 0
+}
+
+hash_files_manifest() {
+    { printf 'files-local:'; cat "$1"; } | shasum -a 256 2>/dev/null | awk '{print $1}'
+}
+
 local_clip_hash() {
     case "$1" in
+        files|files_hosted) hash_files_manifest "$2" ;;
         png) hash_png_file "$2" ;;
         text) hash_file "$2" ;;
         empty) echo "empty" ;;
@@ -604,6 +1088,9 @@ last_local_hash=""
 last_server_hash=""
 last_server_seq=""
 clip_enabled="1"
+clip_sync_files="1"
+clip_direction="bidirectional"
+clip_max_file_bytes="134217728"
 tick=0
 TAB=$(printf '\t')
 
@@ -621,38 +1108,69 @@ sync_clipboard() {
     cur_hash=$(local_clip_hash "$local_kind" "$clip_in")
     post_conflict=0
 
-    if [ "$local_kind" != "empty" ] && [ -n "$last_local_hash" ] && [ "$cur_hash" != "$last_local_hash" ]; then
+    if [ "$local_kind" != "empty" ] && [ "$local_kind" != "files_hosted" ] &&
+       [ -n "$last_local_hash" ] && [ "$cur_hash" != "$last_local_hash" ]; then
+        upload_file="$clip_in"
+        post_timeout=5
         ct="text/plain; charset=utf-8"
-        [ "$local_kind" = "png" ] && ct="image/png"
-        set --
-        if [ -n "$last_server_seq" ]; then
-            set -- -H "X-Clip-Base-Seq: $last_server_seq"
+        skip_upload=0
+        if [ "$local_kind" = "files" ]; then
+            if [ "${clip_sync_files:-1}" != "1" ] || [ "${clip_direction:-bidirectional}" = "host-to-guest" ]; then
+                last_local_hash="$cur_hash"
+                skip_upload=1
+            else
+                upload_file="$TMP_DIR/clip_upload.tar"
+                pack_rc=0
+                pack_local_files_tar "$clip_in" "$upload_file" || pack_rc=$?
+                if [ "$pack_rc" -eq 2 ]; then
+                    last_local_hash="$cur_hash"
+                    skip_upload=1
+                elif [ "$pack_rc" -ne 0 ]; then
+                    skip_upload=1
+                else
+                    ct="application/x-tar"
+                    post_timeout=60
+                fi
+            fi
+        elif [ "$local_kind" = "png" ]; then
+            ct="image/png"
         fi
-        code=$(curl -sS -m 5 -X POST -D "$hdr_out" -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer $REIMS_TOKEN" \
-            -H "Content-Type: $ct" ${1+"$@"} \
-            --data-binary "@$clip_in" \
-            "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
-        case "$code" in
-            200)
-                last_local_hash="$cur_hash"
-                last_server_hash=$(clip_header x-clip-hash)
-                last_server_seq=$(clip_header x-clip-seq)
-                return 0
-                ;;
-            204|413)
-                last_local_hash="$cur_hash"
-                ;;
-            409)
-                post_conflict=1
-                ;;
-        esac
+        if [ "$skip_upload" -eq 0 ]; then
+            set --
+            if [ -n "$last_server_seq" ]; then
+                set -- -H "X-Clip-Base-Seq: $last_server_seq"
+            fi
+            code=$(curl -sS -m "$post_timeout" -X POST -D "$hdr_out" -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer $REIMS_TOKEN" \
+                -H "Content-Type: $ct" ${1+"$@"} \
+                --data-binary "@$upload_file" \
+                "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
+            [ "$local_kind" != "files" ] || rm -f "$upload_file"
+            case "$code" in
+                200)
+                    last_local_hash="$cur_hash"
+                    last_server_hash=$(clip_header x-clip-hash)
+                    last_server_seq=$(clip_header x-clip-seq)
+                    return 0
+                    ;;
+                204|413)
+                    last_local_hash="$cur_hash"
+                    ;;
+                409)
+                    post_conflict=1
+                    ;;
+            esac
+        fi
     fi
 
+    accept_param="image"
+    if [ "${clip_sync_files:-1}" = "1" ]; then
+        accept_param="image,files"
+    fi
     # Long-poll up to 2s: host changes return immediately (~150ms), idle stays quiet.
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
         -H "Authorization: Bearer $REIMS_TOKEN" \
-        "$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=image" 2>/dev/null) || code=000
+        "$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=$accept_param" 2>/dev/null) || code=000
     case "$code" in
         200)
             new_hash=$(clip_header x-clip-hash)
@@ -666,7 +1184,20 @@ sync_clipboard() {
                 return 0
             fi
             if [ "$new_hash" != "$cur_hash" ]; then
-                if [ "$new_kind" = "png" ]; then
+                if [ "$new_kind" = "files" ]; then
+                    apply_rc=0
+                    apply_remote_clip_files "$clip_out" || apply_rc=$?
+                    if [ "$apply_rc" -eq 2 ]; then
+                        last_server_hash="$new_hash"
+                        last_server_seq="$new_seq"
+                        if [ -z "$last_local_hash" ]; then
+                            last_local_hash="$cur_hash"
+                        fi
+                        return 0
+                    elif [ "$apply_rc" -ne 0 ]; then
+                        return 0
+                    fi
+                elif [ "$new_kind" = "png" ]; then
                     write_local_png "$clip_out" || return 0
                 else
                     pbcopy <"$clip_out" 2>/dev/null || return 0
@@ -711,6 +1242,7 @@ text_input_loop() {
     hdr="$TMP_DIR/txt_hdr"
     body="$TMP_DIR/txt_body"
     bak="$TMP_DIR/txt_clip_bak"
+    bak_files="$TMP_DIR/txt_clip_files_bak"
     cur_chk="$TMP_DIR/txt_clip_chk"
     while :; do
         load_conf
@@ -724,7 +1256,21 @@ text_input_loop() {
         if [ "$code" = "200" ]; then
             input_id=$(awk 'tolower($1)=="x-input-id:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr")
             : > "$INJECT_LOCK"
-            pbpaste >"$bak" 2>/dev/null || : >"$bak"
+            rm -f "$bak" "$bak_files"
+            bak_kind="other"
+            pre_info=$(osascript -e 'clipboard info' 2>/dev/null || true)
+            case "$pre_info" in
+                *furl*|*NSFilenamesPboardType*)
+                    if backup_clip_files "$bak_files"; then
+                        bak_kind="files"
+                    fi
+                    ;;
+                *utf8*|*"Unicode text"*|*string*)
+                    if pbpaste >"$bak" 2>/dev/null && [ -s "$bak" ]; then
+                        bak_kind="text"
+                    fi
+                    ;;
+            esac
             pbcopy <"$body" 2>/dev/null || true
             inj_hash=$(hash_file "$body")
             if [ -n "$input_id" ]; then
@@ -732,13 +1278,17 @@ text_input_loop() {
                     -H "Authorization: Bearer $REIMS_TOKEN" \
                     "$REIMS_HOST_URL/v1/text-input/ack?id=$input_id" >/dev/null 2>&1 || true
             fi
-            # Restore prior text clipboard unless user copied something else during paste.
+            # Restore prior clipboard (or clear temporary injected text) unless user copied something else during paste.
             pbpaste >"$cur_chk" 2>/dev/null || : >"$cur_chk"
             cur_after=$(hash_file "$cur_chk")
-            if [ "$cur_after" = "$inj_hash" ] && [ -s "$bak" ]; then
-                pbcopy <"$bak" 2>/dev/null || true
+            if [ "$cur_after" = "$inj_hash" ]; then
+                case "$bak_kind" in
+                    files) restore_clip_files "$bak_files" ;;
+                    text) pbcopy <"$bak" 2>/dev/null || true ;;
+                    *) clear_local_clipboard ;;
+                esac
             fi
-            rm -f "$INJECT_LOCK" 2>/dev/null || true
+            rm -f "$bak_files" "$INJECT_LOCK" 2>/dev/null || true
         elif [ "$code" != "204" ]; then
             sleep 1
         fi
@@ -787,6 +1337,7 @@ FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
 FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 DESKTOP_LINK="$HOME/Desktop/ReimsShare"
+CLIP_MOUNT="$APP_DIR/clip_mount"
 ` + guestIdentityHelpers + guestURLencode + folderMountHelpers + shareUnmountScript + `
 
 if [ ! -f "$SRC/config" ] || [ ! -f "$SRC/guest-tools.sh" ]; then
@@ -864,7 +1415,7 @@ launchctl bootstrap "gui/$uid" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST
 . "$APP_DIR/config"
 if curl -fsS -m 5 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/ping" >/dev/null 2>&1; then
     echo "Reims Guest Tools installed and connected!"
-    echo "Clipboard: UTF-8 text + PNG screenshots (two-way)"
+    echo "Clipboard: UTF-8 text + PNG screenshots + files (two-way)"
     echo "Shared folder: ~/Desktop/ReimsShare (WebDAV live mount, auto-fallback to sync)"
     echo "Prevent-sleep: controlled live from Reims-Go host UI"
 else
@@ -906,6 +1457,7 @@ DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
 FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
 FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
+CLIP_MOUNT="$APP_DIR/clip_mount"
 DNS_PLIST=/Library/LaunchDaemons/com.reimsgo.dns-proxy.plist
 DNS_DIR=/private/etc/reims-host-dns
 if [ -f "$DNS_PLIST" ] || [ -f "$DNS_DIR/dns-proxy.previous-dns" ]; then
@@ -956,6 +1508,14 @@ const shareUnmountScript = `
 unmount_reims_shares() (
     unmount_failed=0
     vm_route="/dav/$(urlencode "${REIMS_VM:-}")"
+    clip_route="/dav-clip/$(urlencode "${REIMS_VM:-}")"
+    if [ -n "${CLIP_MOUNT:-}" ] && is_reims_dav_mounted "$CLIP_MOUNT" "$clip_route/"; then
+        if unmount_shared_folder "$CLIP_MOUNT"; then
+            rmdir "$CLIP_MOUNT" 2>/dev/null || true
+        else
+            unmount_failed=1
+        fi
+    fi
     if is_reims_dav_mounted "$SHARE_MOUNT" "$vm_route/"; then
         unmount_shared_folder "$SHARE_MOUNT" || unmount_failed=1
     fi

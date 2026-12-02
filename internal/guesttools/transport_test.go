@@ -51,19 +51,24 @@ func TestTransportClipboardToggleZeroResidueAndPolicy(t *testing.T) {
 	}
 
 	// Initially disabled: zero route, zero watcher, 503 feature_disabled response.
-	if srv.HasRoute("/v1/clipboard") || srv.IsClipboardWatcherRunning() {
-		t.Fatal("expected clipboard route and watcher inactive on NewTransportServer")
+	if srv.HasRoute("/v1/clipboard") || srv.HasRoute("/dav-clip/") || srv.IsClipboardWatcherRunning() {
+		t.Fatal("expected clipboard routes and watcher inactive on NewTransportServer")
 	}
 	resp := doReq(http.MethodGet, "/v1/clipboard", nil, "")
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("disabled clipboard status = %d, want 503", resp.StatusCode)
 	}
 	_ = resp.Body.Close()
+	resp = doReq("PROPFIND", "/dav-clip/mac1/", nil, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("disabled /dav-clip/ status = %d, want 503", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
 
 	// Enable clipboard live while server is running.
 	srv.SetClipboardActive(true)
-	if !srv.HasRoute("/v1/clipboard") {
-		t.Fatal("expected /v1/clipboard route active")
+	if !srv.HasRoute("/v1/clipboard") || !srv.HasRoute("/dav-clip/") {
+		t.Fatal("expected /v1/clipboard and /dav-clip/ routes active")
 	}
 	// Verify /v1/config advertises clipboard_enabled=true.
 	resp = doReq(http.MethodGet, "/v1/config", nil, "")
@@ -89,8 +94,8 @@ func TestTransportClipboardToggleZeroResidueAndPolicy(t *testing.T) {
 
 	// Disable clipboard live: route gone, watcher stops cleanly, 503 returned.
 	srv.SetClipboardActive(false)
-	if srv.HasRoute("/v1/clipboard") {
-		t.Fatal("expected /v1/clipboard route removed after disable")
+	if srv.HasRoute("/v1/clipboard") || srv.HasRoute("/dav-clip/") {
+		t.Fatal("expected clipboard routes removed after disable")
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for srv.IsClipboardWatcherRunning() && time.Now().Before(deadline) {

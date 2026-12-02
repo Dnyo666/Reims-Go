@@ -18,21 +18,32 @@ const (
 	ClipboardGuestToHost   ClipboardDirection = "guest-to-host"
 )
 
+const (
+	DefaultClipboardMaxFileBytes = 128 << 20 // 128 MiB
+	MinClipboardMaxFileMB        = 1
+	MaxClipboardMaxFileMB        = 512
+	MaxClipboardMaxFileBytes     = MaxClipboardMaxFileMB << 20 // 512 MiB
+)
+
 // ClipboardPolicy configures clipboard sync globally or per VM (§5.4).
 type ClipboardPolicy struct {
 	Enabled       bool               `json:"enabled"`
 	Direction     ClipboardDirection `json:"direction"`
 	SyncImages    bool               `json:"sync_images"`
 	MaxImageBytes int                `json:"max_image_bytes"`
+	SyncFiles     bool               `json:"sync_files"`
+	MaxFileBytes  int                `json:"max_file_bytes"`
 }
 
-// DefaultClipboardPolicy returns the default bidirectional text+image policy.
+// DefaultClipboardPolicy returns the default bidirectional text+image+files policy.
 func DefaultClipboardPolicy() ClipboardPolicy {
 	return ClipboardPolicy{
 		Enabled:       true,
 		Direction:     ClipboardBidirectional,
 		SyncImages:    true,
 		MaxImageBytes: MaxClipboardBytes,
+		SyncFiles:     true,
+		MaxFileBytes:  DefaultClipboardMaxFileBytes,
 	}
 }
 
@@ -51,6 +62,7 @@ func NewTransportServer(clip Clipboard) *Server {
 	s := NewServer(clip)
 	s.clipboardActive = false
 	delete(s.dynamicRoutes, "/v1/clipboard")
+	delete(s.dynamicRoutes, "/dav-clip/")
 	s.globalClipPolicy = DefaultClipboardPolicy()
 	s.globalClipPolicy.Enabled = false
 	return s
@@ -92,6 +104,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	if active {
 		s.globalClipPolicy.Enabled = true
 		s.dynamicRoutes["/v1/clipboard"] = s.handleClipboard
+		s.dynamicRoutes["/dav-clip/"] = s.handleClipWebDAV
 		if s.listener != nil && s.watchCancel == nil {
 			watchCtx, watchCancel := context.WithCancel(context.Background())
 			s.watchCancel = watchCancel
@@ -103,6 +116,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	}
 	s.globalClipPolicy.Enabled = false
 	delete(s.dynamicRoutes, "/v1/clipboard")
+	delete(s.dynamicRoutes, "/dav-clip/")
 	cancel := s.watchCancel
 	s.watchCancel = nil
 	s.mu.Unlock()
@@ -110,6 +124,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	if cancel != nil {
 		cancel()
 	}
+	s.clearAllClipFiles()
 	s.broadcastClipChange()
 }
 
@@ -130,6 +145,13 @@ func (s *Server) SetGlobalClipboardPolicy(p ClipboardPolicy) {
 	p = normalizeClipboardPolicy(p)
 	s.mu.Lock()
 	s.globalClipPolicy = p
+	if !p.Enabled || !p.SyncFiles || p.Direction == ClipboardGuestToHost {
+		for k := range s.clipHostBatches {
+			if ov, hasOv := s.vmClipPolicies[k]; !hasOv || !ov.Enabled || !ov.SyncFiles || ov.Direction == ClipboardGuestToHost {
+				delete(s.clipHostBatches, k)
+			}
+		}
+	}
 	s.mu.Unlock()
 	s.broadcastClipChange()
 }
@@ -141,10 +163,15 @@ func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
 	if s.vmClipPolicies == nil {
 		s.vmClipPolicies = make(map[string]ClipboardPolicy)
 	}
+	eff := s.globalClipPolicy
 	if p == nil {
 		delete(s.vmClipPolicies, vmName)
 	} else {
-		s.vmClipPolicies[vmName] = normalizeClipboardPolicy(*p)
+		eff = normalizeClipboardPolicy(*p)
+		s.vmClipPolicies[vmName] = eff
+	}
+	if !eff.Enabled || !eff.SyncFiles || eff.Direction == ClipboardGuestToHost {
+		delete(s.clipHostBatches, vmName)
 	}
 	s.mu.Unlock()
 	s.broadcastClipChange()
@@ -185,6 +212,9 @@ func normalizeClipboardPolicy(p ClipboardPolicy) ClipboardPolicy {
 	}
 	if p.MaxImageBytes <= 0 || p.MaxImageBytes > MaxClipboardBytes {
 		p.MaxImageBytes = MaxClipboardBytes
+	}
+	if p.MaxFileBytes <= 0 || p.MaxFileBytes > MaxClipboardMaxFileBytes {
+		p.MaxFileBytes = DefaultClipboardMaxFileBytes
 	}
 	return p
 }

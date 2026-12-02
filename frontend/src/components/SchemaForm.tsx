@@ -32,7 +32,7 @@ export const SchemaForm: React.FC<Props> = ({
     const prop = propsMap[k]
     const effScope = prop['x-scope'] || schema['x-scope'] || 'app'
     const effGroup = prop['x-group'] || schema['x-group'] || ''
-    if (scopeFilter && effScope !== scopeFilter) return false
+    if (scopeFilter && effScope !== scopeFilter && effScope !== 'both') return false
     if (groupFilter && effGroup !== groupFilter) return false
     return true
   })

@@ -8,6 +8,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -129,6 +130,11 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 				srv = s
 			} else {
 				srv = guesttools.NewTransportServer(nil)
+				if cb.GetConfig != nil {
+					if cfg := cb.GetConfig(); cfg.DataRoot != "" {
+						srv.SetClipStagingDir(filepath.Join(cfg.TempDir(), "clip-files"))
+					}
+				}
 			}
 			sc.Provide(ServiceGuestToolsTransport, "1.0.0", srv)
 			sc.OnDispose(func() {
@@ -201,6 +207,8 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
 	minMB := 1.0
 	maxMB := 16.0
+	minFileMB := float64(guesttools.MinClipboardMaxFileMB)
+	maxFileMB := float64(guesttools.MaxClipboardMaxFileMB)
 	return plugin.PluginDef{
 		Manifest: plugin.Manifest{
 			Schema:  1,
@@ -208,8 +216,8 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			Version: ver,
 			Name:    plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
 			Description: plugin.LocalizedText{
-				ZhCN: "在 Windows 和 macOS 之间同步复制的文本与截图",
-				EnUS: "Sync copied text and screenshots between Windows and macOS",
+				ZhCN: "在 Windows 和 macOS 之间同步复制的文本、截图与文件",
+				EnUS: "Sync copied text, screenshots, and files between Windows and macOS",
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
@@ -219,15 +227,15 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			Settings: &plugin.SettingsSchema{
 				Title: plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
 				Group: "collaboration",
-				Scope: "vm",
-				Order: []string{"enabled", "direction", "sync_images", "max_image_mb"},
+				Scope: "both",
+				Order: []string{"enabled", "direction", "sync_images", "max_image_mb", "sync_files", "max_file_mb"},
 				Properties: map[string]plugin.SettingProperty{
 					"enabled": {
 						Type:    "boolean",
 						Title:   plugin.LocalizedText{ZhCN: "启用剪贴板互通", EnUS: "Enable clipboard sync"},
 						Default: true,
 						Effect:  "immediate",
-						Scope:   "vm",
+						Scope:   "both",
 						Group:   "collaboration",
 					},
 					"direction": {
@@ -241,7 +249,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						},
 						Default: "bidirectional",
 						Effect:  "immediate",
-						Scope:   "vm",
+						Scope:   "both",
 						Group:   "collaboration",
 					},
 					"sync_images": {
@@ -249,7 +257,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Title:   plugin.LocalizedText{ZhCN: "同步剪贴板图片", EnUS: "Sync clipboard images"},
 						Default: true,
 						Effect:  "immediate",
-						Scope:   "vm",
+						Scope:   "both",
 						Group:   "collaboration",
 					},
 					"max_image_mb": {
@@ -259,7 +267,33 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Minimum: &minMB,
 						Maximum: &maxMB,
 						Effect:  "immediate",
-						Scope:   "vm",
+						Scope:   "both",
+						Group:   "collaboration",
+					},
+					"sync_files": {
+						Type:  "boolean",
+						Title: plugin.LocalizedText{ZhCN: "同步剪贴板文件", EnUS: "Sync clipboard files"},
+						Description: plugin.LocalizedText{
+							ZhCN: "Windows 到 macOS 按需只读挂载免预拷贝，macOS 到 Windows 受单次大小上限约束",
+							EnUS: "On-demand read-only mount from Windows to macOS; macOS to Windows honors the size limit",
+						},
+						Default: true,
+						Effect:  "immediate",
+						Scope:   "both",
+						Group:   "collaboration",
+					},
+					"max_file_mb": {
+						Type:  "integer",
+						Title: plugin.LocalizedText{ZhCN: "客体文件大小上限 (MB)", EnUS: "Max guest file size (MB)"},
+						Description: plugin.LocalizedText{
+							ZhCN: "限制从 macOS 复制到 Windows 及 WebDAV 不可用时降级传输的单次总大小",
+							EnUS: "Maximum total size copied at once from macOS to Windows and WebDAV fallback",
+						},
+						Default: 128,
+						Minimum: &minFileMB,
+						Maximum: &maxFileMB,
+						Effect:  "immediate",
+						Scope:   "both",
 						Group:   "collaboration",
 					},
 				},

@@ -35,15 +35,15 @@ func TestBuiltinClipboardAndInputLifecycleZeroResidue(t *testing.T) {
 	if !reg.IsActive(IDGuestTools) || !reg.IsActive(IDClipboard) {
 		t.Fatalf("expected guest-tools and clipboard active")
 	}
-	if !gtSrv.HasRoute("/v1/clipboard") || !gtSrv.IsClipboardActive() {
-		t.Fatal("expected clipboard route mounted while builtin.bridge.clipboard is active")
+	if !gtSrv.HasRoute("/v1/clipboard") || !gtSrv.HasRoute("/dav-clip/") || !gtSrv.IsClipboardActive() {
+		t.Fatal("expected clipboard routes mounted while builtin.bridge.clipboard is active")
 	}
 
 	// Disable clipboard live -> route removed, watcher stopped, zero residue!
 	if err := reg.SetDesired(context.Background(), IDClipboard, false); err != nil {
 		t.Fatal(err)
 	}
-	if gtSrv.HasRoute("/v1/clipboard") || gtSrv.IsClipboardActive() {
+	if gtSrv.HasRoute("/v1/clipboard") || gtSrv.HasRoute("/dav-clip/") || gtSrv.IsClipboardActive() {
 		t.Fatal("expected zero clipboard route residue after disabling builtin.bridge.clipboard")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -191,5 +191,27 @@ func TestCorePluginHiddenFromVisibleList(t *testing.T) {
 	}
 	if info, ok := reg.Info(IDCore); !ok || !info.System {
 		t.Fatalf("Info(core) = %+v, %v", info, ok)
+	}
+}
+
+func TestBuiltinClipboardFileSettingsSchema(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	if err := RegisterAll(reg, HostCallbacks{}, nil); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	info, ok := reg.Info(IDClipboard)
+	if !ok || info.Settings == nil {
+		t.Fatalf("missing settings schema on %s", IDClipboard)
+	}
+	if info.Settings.Scope != "both" {
+		t.Fatalf("clipboard schema scope = %q, want both", info.Settings.Scope)
+	}
+	syncFiles, ok := info.Settings.Properties["sync_files"]
+	if !ok || syncFiles.Default != true || syncFiles.Scope != "both" {
+		t.Fatalf("unexpected sync_files property: %+v", syncFiles)
+	}
+	maxFileMB, ok := info.Settings.Properties["max_file_mb"]
+	if !ok || maxFileMB.Default != 128 || maxFileMB.Minimum == nil || *maxFileMB.Minimum != 1 || maxFileMB.Maximum == nil || *maxFileMB.Maximum != 512 {
+		t.Fatalf("unexpected max_file_mb property: %+v", maxFileMB)
 	}
 }

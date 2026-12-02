@@ -53,12 +53,14 @@ const (
 	ClipEmpty ClipKind = ""
 	ClipText  ClipKind = "text"
 	ClipPNG   ClipKind = "png"
+	ClipFiles ClipKind = "files"
 )
 
-// ClipPayload holds a single clipboard item (either UTF-8 text or PNG bytes).
+// ClipPayload holds a single clipboard item (UTF-8 text, PNG bytes, or host file paths).
 type ClipPayload struct {
-	Kind ClipKind
-	Data []byte
+	Kind  ClipKind
+	Data  []byte
+	Files []string
 }
 
 // Clipboard abstracts host OS clipboard reads/writes for testing.
@@ -299,6 +301,10 @@ type Server struct {
 	onStatusChange   func(vmName string)
 	hostDNSConfig    HostDNSConfig
 	hostDNS          hostDNS
+	clipStagingDir   string
+	clipHostBatches  map[string][]*clipHostBatch
+	clipGuestBatches map[string][]clipGuestBatch
+	clipDAVHandlers  map[string]*clipDAVEntry
 }
 
 // NewServer constructs a Guest Tools HTTP bridge with clipboard active by default.
@@ -317,8 +323,12 @@ func NewServer(clip Clipboard) *Server {
 		vmClipPolicies:   make(map[string]ClipboardPolicy),
 		clipNotify:       make(chan struct{}),
 		hostDNS:          defaultHostDNS,
+		clipHostBatches:  make(map[string][]*clipHostBatch),
+		clipGuestBatches: make(map[string][]clipGuestBatch),
+		clipDAVHandlers:  make(map[string]*clipDAVEntry),
 	}
 	s.dynamicRoutes["/v1/clipboard"] = s.handleClipboard
+	s.dynamicRoutes["/dav-clip/"] = s.handleClipWebDAV
 	return s
 }
 
@@ -379,6 +389,7 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/file", s.handleFile)
 	mux.HandleFunc("/dav/", s.handleWebDAV)
 	mux.HandleFunc("/dav-folders/", s.handleFolderWebDAV)
+	mux.HandleFunc("/dav-clip/", s.dispatchDynamicRoute("/dav-clip/", "clipboard"))
 	s.httpSrv = &http.Server{
 		Handler:           localSecurityMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -414,6 +425,8 @@ func (s *Server) watchClipboardLoop(ctx context.Context) {
 	defer s.watcherCount.Add(-1)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	pruneTicker := time.NewTicker(1 * time.Minute)
+	defer pruneTicker.Stop()
 	lastSeq := s.clip.SequenceNumber()
 	for {
 		select {
@@ -425,6 +438,8 @@ func (s *Server) watchClipboardLoop(ctx context.Context) {
 				lastSeq = seq
 				s.broadcastClipChange()
 			}
+		case now := <-pruneTicker.C:
+			s.pruneExpiredClipStaging(now)
 		}
 	}
 }
@@ -469,6 +484,7 @@ func (s *Server) Close(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	s.clearAllClipFiles()
 	s.broadcastClipChange()
 	if srv == nil {
 		return nil
@@ -557,6 +573,9 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			delete(s.davCache, davKey)
 		}
 	}
+	if cur.token != cfg.Token {
+		delete(s.clipDAVHandlers, key)
+	}
 	cur.token = cfg.Token
 	cur.sharedDir = cfg.SharedDir
 	cur.sharedRoot = root
@@ -589,6 +608,7 @@ func (s *Server) UnregisterVM(vmKey string) {
 		}
 	}
 	s.mu.Unlock()
+	s.clearVMClipFiles(key)
 }
 
 // SetHostTextHandler registers a callback invoked when a host-side window hook
@@ -876,6 +896,8 @@ func textHash(s string) string {
 
 func payloadHash(p ClipPayload) string {
 	switch p.Kind {
+	case ClipFiles:
+		return clipFilesPayloadHash(p.Files)
 	case ClipPNG:
 		h := sha256.New()
 		h.Write([]byte("png:"))
@@ -900,6 +922,9 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		if policy.SyncImages {
 			caps = append([]string{"clipboard-png"}, caps...)
 		}
+		if policy.SyncFiles {
+			caps = append([]string{"clipboard-files"}, caps...)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -923,19 +948,22 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	policy := s.EffectiveClipboardPolicy(vm.key)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"vm":                     vm.name,
-		"keymap_carrier_enabled": vm.keymapCarrierEnabled,
-		"prevent_sleep":          vm.preventSleep,
-		"webdav_drop_path":       "/dav-drop/" + vm.name + "/",
-		"host_dns_enabled":       vm.hostDNSEnabled,
-		"timezone":               effectiveTimezone(vm.guestTimezone),
-		"webdav_path":            "/dav/" + vm.name + "/",
-		"shared_drives":          enabledDriveLetters(vm),
-		"shared_folders_count":   len(vm.resolvedFolders),
-		"clipboard_enabled":      policy.Enabled,
-		"clipboard_direction":    policy.Direction,
-		"clipboard_sync_images":  policy.SyncImages,
-		"clipboard_max_bytes":    policy.MaxImageBytes,
+		"vm":                       vm.name,
+		"keymap_carrier_enabled":   vm.keymapCarrierEnabled,
+		"prevent_sleep":            vm.preventSleep,
+		"webdav_drop_path":         "/dav-drop/" + vm.name + "/",
+		"host_dns_enabled":         vm.hostDNSEnabled,
+		"timezone":                 effectiveTimezone(vm.guestTimezone),
+		"webdav_path":              "/dav/" + vm.name + "/",
+		"clip_webdav_path":         "/dav-clip/" + vm.name + "/",
+		"shared_drives":            enabledDriveLetters(vm),
+		"shared_folders_count":     len(vm.resolvedFolders),
+		"clipboard_enabled":        policy.Enabled,
+		"clipboard_direction":      policy.Direction,
+		"clipboard_sync_images":    policy.SyncImages,
+		"clipboard_max_bytes":      policy.MaxImageBytes,
+		"clipboard_sync_files":     policy.SyncFiles,
+		"clipboard_max_file_bytes": policy.MaxFileBytes,
 	})
 }
 
@@ -1003,7 +1031,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) readClipboardState(wantImage bool) (ClipPayload, uint32, error) {
+func (s *Server) readClipboardState(wantImage, wantFiles bool) (ClipPayload, uint32, error) {
+	if clip, ok := s.clip.(interface {
+		readClipboardOpts(bool, bool) (ClipPayload, uint32, error)
+	}); ok {
+		return clip.readClipboardOpts(wantImage, wantFiles)
+	}
 	if clip, ok := s.clip.(interface {
 		readClipboard(bool) (ClipPayload, uint32, error)
 	}); ok {
@@ -1041,13 +1074,19 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey string) {
+	if batchID := strings.TrimSpace(r.URL.Query().Get("batch")); batchID != "" {
+		s.serveClipboardBatchTar(w, r, vmKey, batchID)
+		return
+	}
 	waitSec, err := strconv.Atoi(r.URL.Query().Get("wait"))
 	if err != nil {
 		waitSec = 0
 	}
 	deadline := time.Now().Add(time.Duration(max(0, min(waitSec, MaxLongPollSec))) * time.Second)
-	wantsImage := strings.EqualFold(r.URL.Query().Get("accept"), "image") ||
+	acceptRaw := r.URL.Query().Get("accept")
+	wantsImage := acceptQueryHas(acceptRaw, "image") ||
 		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/png")
+	wantsFiles := acceptQueryHas(acceptRaw, "files")
 	since := r.URL.Query().Get("since")
 
 	for {
@@ -1071,39 +1110,70 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 
 			wantImage := wantsImage && policy.SyncImages
-			payload, seq, err := s.readClipboardState(wantImage)
+			wantFiles := wantsFiles && policy.SyncFiles
+			payload, seq, err := s.readClipboardState(wantImage, wantFiles)
 			if err != nil {
 				atomic.AddUint64(&s.clipStatsErr, 1)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			syncable := payload.Kind == ClipText || (payload.Kind == ClipPNG &&
-				wantImage && len(payload.Data) <= policy.MaxImageBytes)
-			if syncable {
-				h := payloadHash(payload)
-				if since != h || time.Until(deadline) <= 0 {
-					setClipboardSeq(w, seq)
-					w.Header().Set("X-Clip-Hash", h)
-					w.Header().Set("X-Clip-Kind", string(payload.Kind))
-					s.touchLastSeen(vmKey)
-					if since == h {
-						w.WriteHeader(http.StatusNotModified)
+			if payload.Kind == ClipFiles && wantFiles {
+				if batch, ok := s.registerOrGetClipBatch(vmKey, payload.Files, policy.MaxFileBytes); ok {
+					h := batch.hash
+					if since != h || time.Until(deadline) <= 0 {
+						setClipboardSeq(w, seq)
+						w.Header().Set("X-Clip-Hash", h)
+						w.Header().Set("X-Clip-Kind", string(ClipFiles))
+						s.touchLastSeen(vmKey)
+						if since == h {
+							w.WriteHeader(http.StatusNotModified)
+							return
+						}
+						atomic.AddUint64(&s.clipStatsH2G, 1)
+						w.Header().Set("Content-Type", "application/json; charset=utf-8")
+						_ = json.NewEncoder(w).Encode(clipBatchManifest{
+							Batch:           batch.id,
+							Items:           batch.order,
+							TotalBytes:      batch.totalBytes,
+							ExceedsTarLimit: batch.exceedsTarLimit,
+						})
 						return
 					}
-					atomic.AddUint64(&s.clipStatsH2G, 1)
-					if payload.Kind == ClipPNG {
-						w.Header().Set("Content-Type", "image/png")
-					} else {
-						w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-					}
-					_, _ = w.Write(payload.Data)
+				} else if time.Until(deadline) <= 0 {
+					s.touchLastSeen(vmKey)
+					setClipboardSeq(w, seq)
+					w.WriteHeader(http.StatusNotModified)
 					return
 				}
-			} else if time.Until(deadline) <= 0 {
-				s.touchLastSeen(vmKey)
-				setClipboardSeq(w, seq)
-				w.WriteHeader(http.StatusNotModified)
-				return
+			} else {
+				syncable := payload.Kind == ClipText || (payload.Kind == ClipPNG &&
+					wantImage && len(payload.Data) <= policy.MaxImageBytes)
+				if syncable {
+					h := payloadHash(payload)
+					if since != h || time.Until(deadline) <= 0 {
+						setClipboardSeq(w, seq)
+						w.Header().Set("X-Clip-Hash", h)
+						w.Header().Set("X-Clip-Kind", string(payload.Kind))
+						s.touchLastSeen(vmKey)
+						if since == h {
+							w.WriteHeader(http.StatusNotModified)
+							return
+						}
+						atomic.AddUint64(&s.clipStatsH2G, 1)
+						if payload.Kind == ClipPNG {
+							w.Header().Set("Content-Type", "image/png")
+						} else {
+							w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+						}
+						_, _ = w.Write(payload.Data)
+						return
+					}
+				} else if time.Until(deadline) <= 0 {
+					s.touchLastSeen(vmKey)
+					setClipboardSeq(w, seq)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
 			}
 		} else if time.Until(deadline) <= 0 {
 			// Keep guest-to-host-only agents from busy-looping.
@@ -1132,7 +1202,12 @@ func (s *Server) postClipboard(w http.ResponseWriter, r *http.Request, vmName st
 		writeFeatureDisabled(w, "clipboard")
 		return
 	}
-	isImage := strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "image/png")
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/x-tar") || strings.Contains(ct, "application/tar") {
+		s.postClipboardFiles(w, r, vmName, policy)
+		return
+	}
+	isImage := strings.Contains(ct, "image/png")
 	if policy.Direction == ClipboardHostToGuest || (isImage && !policy.SyncImages) {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -1203,12 +1278,16 @@ func (s *Server) applyClipboardPost(payload ClipPayload, baseSeq *uint32) (uint3
 	if baseSeq != nil && seq != *baseSeq {
 		return seq, errClipboardConflict
 	}
-	current, seq, err := s.readClipboardState(true)
+	current, seq, err := s.readClipboardState(true, true)
 	if err == nil {
 		if baseSeq != nil && seq != *baseSeq {
 			return seq, errClipboardConflict
 		}
-		if current.Kind == payload.Kind && bytes.Equal(current.Data, payload.Data) {
+		if payload.Kind == ClipFiles {
+			if clipPayloadEqual(current, payload) {
+				return seq, nil
+			}
+		} else if current.Kind == payload.Kind && bytes.Equal(current.Data, payload.Data) {
 			return seq, nil
 		}
 	}
@@ -1222,9 +1301,16 @@ func (s *Server) applyClipboardPost(payload ClipPayload, baseSeq *uint32) (uint3
 		if baseSeq != nil && seq != *baseSeq {
 			return seq, errClipboardConflict
 		}
-		if payload.Kind == ClipPNG {
+		switch payload.Kind {
+		case ClipFiles:
+			if fc, ok := s.clip.(interface{ WriteFiles([]string) error }); ok {
+				err = fc.WriteFiles(payload.Files)
+			} else {
+				err = errors.New("clipboard does not support file payloads")
+			}
+		case ClipPNG:
 			err = s.clip.WritePNG(payload.Data)
-		} else {
+		default:
 			err = s.clip.WriteText(string(payload.Data))
 		}
 		seq = s.clip.SequenceNumber()

@@ -12,10 +12,19 @@ import (
 
 func TestGuestAgentFolderMounts(t *testing.T) {
 	sh, err := exec.LookPath("sh")
+	var gitUsrBin string
 	if runtime.GOOS == "windows" {
-		const gitSH = "C:/Program Files/Git/bin/sh.exe"
-		if _, statErr := os.Stat(gitSH); statErr == nil {
-			sh, err = gitSH, nil
+		candidates := []string{"C:/Program Files/Git/bin/sh.exe"}
+		if gitExe, lookErr := exec.LookPath("git"); lookErr == nil {
+			gitRoot := filepath.Dir(filepath.Dir(gitExe))
+			candidates = append(candidates, filepath.ToSlash(filepath.Join(gitRoot, "bin", "sh.exe")))
+		}
+		for _, cand := range candidates {
+			if _, statErr := os.Stat(cand); statErr == nil {
+				sh, err = cand, nil
+				gitUsrBin = filepath.Join(filepath.Dir(filepath.Dir(filepath.FromSlash(cand))), "usr", "bin")
+				break
+			}
 		}
 	}
 	if err != nil {
@@ -30,7 +39,11 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(cmd.Dir, "mount_webdav"), []byte(folderMountWebDAV), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		cmd.Env = append(os.Environ(), "MSYS=winsymlinks:sys")
+		env := append(os.Environ(), "MSYS=winsymlinks:sys")
+		if gitUsrBin != "" {
+			env = append(env, "PATH="+gitUsrBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
+		cmd.Env = env
 		cmd.Stdin = strings.NewReader(script)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("sh %v: %v\n%s", args, err, out)
@@ -43,8 +56,8 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		"/Volumes/REIMSTOOLS/Disable-Host-DNS.command", "$PWD/media/Disable-Host-DNS.command",
 	)
 	uninstall = dnsPaths.Replace(uninstall)
-	if CurrentAgentVersion != WindowDropAgentVersion {
-		t.Fatalf("CurrentAgentVersion = %d, want window drop version %d", CurrentAgentVersion, WindowDropAgentVersion)
+	if CurrentAgentVersion != ClipboardFilesAgentVersion {
+		t.Fatalf("CurrentAgentVersion = %d, want Clipboard Files version %d", CurrentAgentVersion, ClipboardFilesAgentVersion)
 	}
 	versionMarker := `"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,`
 	if !strings.Contains(agent, versionMarker) || !strings.Contains(install, "Reims Guest Tools installed") {

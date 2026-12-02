@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 70,
+  "authors": ["yxc0915"],
+  "zh": "剪贴板互通支持在 Windows 与 macOS 之间双向复制粘贴文件与文件夹，宿主到虚拟机按需只读挂载免预拷贝，虚拟机到宿主默认限制单次 `128 MB`（可在插件设置中于 `1–512 MB` 间调节），已安装的虚拟机需更新至第 13 版 Guest Tools。",
+  "en": "Sync copied files and folders both ways in Clipboard Sync, mounting on demand from Windows to macOS without pre-copying and capping macOS-to-Windows transfers at `128 MB` by default (adjustable from `1` to `512 MB` in plugin settings); installed VMs require Guest Tools v13."
+}

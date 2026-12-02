@@ -34,12 +34,15 @@ interface Props {
   onLocaleSwitch?: (l: Locale) => void
 }
 
-// The plugin settings dialog shows app-scope fields only; per-VM fields live in
-// each VM's settings. Same scope rule as SchemaForm.
+// The plugin settings dialog shows app-scope (or shared 'both'-scope) fields;
+// per-VM overrides live in each VM's settings. Same scope rule as SchemaForm.
 function hasAppSettings(p: PluginInfo): boolean {
   const schema = p.settings
   if (!schema) return false
-  return Object.values(schema.properties ?? {}).some((prop) => (prop['x-scope'] || schema['x-scope'] || 'app') === 'app')
+  return Object.values(schema.properties ?? {}).some((prop) => {
+    const scope = prop['x-scope'] || schema['x-scope'] || 'app'
+    return scope === 'app' || scope === 'both'
+  })
 }
 
 /** Top-level Plugins & Themes management page. */

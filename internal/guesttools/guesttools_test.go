@@ -26,10 +26,11 @@ import (
 )
 
 type memClipboard struct {
-	mu   sync.Mutex
-	kind ClipKind
-	data []byte
-	seq  uint32
+	mu    sync.Mutex
+	kind  ClipKind
+	data  []byte
+	files []string
+	seq   uint32
 }
 
 func (m *memClipboard) SequenceNumber() uint32 {
@@ -52,6 +53,7 @@ func (m *memClipboard) WriteText(s string) error {
 	defer m.mu.Unlock()
 	m.kind = ClipText
 	m.data = []byte(s)
+	m.files = nil
 	m.seq++
 	return nil
 }
@@ -61,11 +63,12 @@ func (m *memClipboard) Read() (ClipPayload, error) {
 	defer m.mu.Unlock()
 	cp := make([]byte, len(m.data))
 	copy(cp, m.data)
+	files := append([]string(nil), m.files...)
 	k := m.kind
 	if k == "" && len(cp) > 0 {
 		k = ClipText
 	}
-	return ClipPayload{Kind: k, Data: cp}, nil
+	return ClipPayload{Kind: k, Data: cp, Files: files}, nil
 }
 
 func (m *memClipboard) WritePNG(b []byte) error {
@@ -73,6 +76,17 @@ func (m *memClipboard) WritePNG(b []byte) error {
 	defer m.mu.Unlock()
 	m.kind = ClipPNG
 	m.data = append([]byte(nil), b...)
+	m.files = nil
+	m.seq++
+	return nil
+}
+
+func (m *memClipboard) WriteFiles(paths []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.kind = ClipFiles
+	m.data = nil
+	m.files = append([]string(nil), paths...)
 	m.seq++
 	return nil
 }

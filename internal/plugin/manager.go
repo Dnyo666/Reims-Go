@@ -926,13 +926,14 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 	}
 	if m.state != nil {
 		if rec := m.state.Plugins[pluginID]; rec != nil {
-			if vmName == "" {
-				for k, v := range rec.AppSettings {
-					out[k] = v
-				}
-			} else if vmMap := rec.VMSettings[vmName]; vmMap != nil {
-				for k, v := range vmMap {
-					out[k] = v
+			for k, v := range rec.AppSettings {
+				out[k] = v
+			}
+			if vmName != "" {
+				if vmMap := rec.VMSettings[vmName]; vmMap != nil {
+					for k, v := range vmMap {
+						out[k] = v
+					}
 				}
 			}
 		}
@@ -1104,10 +1105,10 @@ func (m *Manager) GetAllVMSettings(vmName string) map[string]map[string]any {
 		if info.Settings == nil {
 			continue
 		}
-		hasVMProp := info.Settings.Scope == "vm"
+		hasVMProp := info.Settings.Scope == "vm" || info.Settings.Scope == "both"
 		if !hasVMProp {
 			for _, p := range info.Settings.Properties {
-				if p.Scope == "vm" {
+				if p.Scope == "vm" || p.Scope == "both" {
 					hasVMProp = true
 					break
 				}

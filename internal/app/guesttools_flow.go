@@ -108,6 +108,9 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		} else {
 			srv = guesttools.NewServer(nil)
 		}
+		if a.cfg != nil && a.cfg.DataRoot != "" && !a.needsSetup && !a.root.ReadOnly {
+			srv.SetClipStagingDir(filepath.Join(a.cfg.TempDir(), "clip-files"))
+		}
 		srv.SetHostDropHandler(a.handleHostDrop)
 		srv.SetDropAckHandler(a.handleHostDropAck)
 		srv.SetDropPasteHandler(a.handleHostDropPaste)

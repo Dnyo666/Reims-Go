@@ -56,6 +56,8 @@ func TestWindowsClipboardSnapshotFormats(t *testing.T) {
 		snap clipboardSnapshot
 		want ClipPayload
 	}{
+		{"files first", clipboardSnapshot{files: []string{`C:\work\report.pdf`}, text: []uint16{'x', 0}, kind: ClipFiles},
+			ClipPayload{Kind: ClipFiles, Files: []string{`C:\work\report.pdf`}}},
 		{"text first", clipboardSnapshot{text: []uint16{'x', 0}, png: origPNG, kind: ClipText},
 			ClipPayload{Kind: ClipText, Data: []byte("x")}},
 		{"empty text does not hide PNG", clipboardSnapshot{text: []uint16{0}, png: append(bytes.Clone(origPNG), 0, 0)},
@@ -69,8 +71,9 @@ func TestWindowsClipboardSnapshotFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.snap.payload()
-			if got.Kind != tc.want.Kind || !bytes.Equal(got.Data, tc.want.Data) {
-				t.Fatalf("got %s (%d bytes), want %s (%d bytes)", got.Kind, len(got.Data), tc.want.Kind, len(tc.want.Data))
+			if !clipPayloadEqual(got, tc.want) {
+				t.Fatalf("got %s (%d bytes, files=%v), want %s (%d bytes, files=%v)",
+					got.Kind, len(got.Data), got.Files, tc.want.Kind, len(tc.want.Data), tc.want.Files)
 			}
 		})
 	}
@@ -93,5 +96,36 @@ func TestWindowsClipboardSnapshotSkipsDisabledImages(t *testing.T) {
 				t.Fatalf("disabled image format %#x: got %+v, want ClipEmpty", format, got)
 			}
 		}
+	}
+}
+
+func TestWindowsClipboardSnapshotFilesGate(t *testing.T) {
+	hdrop, err := encodeHDropBytes([]string{`C:\Docs\a.txt`, `C:\Docs\Sub`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disabled clipboardSnapshot
+	ok, err := disabled.readFilesLocked(false, func(candidate uintptr) bool {
+		return candidate == cfHDrop
+	}, func(uintptr, int) ([]byte, error) {
+		t.Fatal("disabled CF_HDROP must not copy clipboard memory")
+		return nil, nil
+	})
+	if err != nil || ok {
+		t.Fatalf("disabled readFilesLocked = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	var enabled clipboardSnapshot
+	ok, err = enabled.readFilesLocked(true, func(candidate uintptr) bool {
+		return candidate == cfHDrop
+	}, func(uintptr, int) ([]byte, error) {
+		return hdrop, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("enabled readFilesLocked = (%v, %v), want (true, nil)", ok, err)
+	}
+	got := enabled.payload()
+	if got.Kind != ClipFiles || len(got.Files) != 2 || got.Files[0] != `C:\Docs\a.txt` || got.Files[1] != `C:\Docs\Sub` {
+		t.Fatalf("enabled payload = %+v", got)
 	}
 }

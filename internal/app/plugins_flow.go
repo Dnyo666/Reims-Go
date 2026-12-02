@@ -477,12 +477,13 @@ func (a *App) syncClipboardPolicies() {
 	}
 	globalVals := mgr.GetSettings(builtin.IDClipboard, "", false)
 	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
-	for vmKey, vmVals := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
+	for vmKey := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
 		ref, ok := driver.ParseVMRef(vmKey)
 		if !ok {
 			ref = driver.NewVMRef("", vmKey)
 		}
-		pol := clipboardPolicyFromMap(vmVals)
+		mergedVals := mgr.GetSettings(builtin.IDClipboard, vmKey, false)
+		pol := clipboardPolicyFromMap(mergedVals)
 		gt.SetVMClipboardPolicy(ref.Key(), &pol)
 	}
 }
@@ -490,16 +491,16 @@ func (a *App) syncClipboardPolicies() {
 func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
-		a.mu.Lock()
-		mgr := a.pluginMgr
-		gt := a.guestTools
-		a.mu.Unlock()
-		if mgr != nil && gt != nil {
-			vals := mgr.GetSettings(builtin.IDClipboard, vmName, false)
-			pol := clipboardPolicyFromMap(vals)
-			if vmName == "" {
-				gt.SetGlobalClipboardPolicy(pol)
-			} else {
+		if vmName == "" {
+			a.syncClipboardPolicies()
+		} else {
+			a.mu.Lock()
+			mgr := a.pluginMgr
+			gt := a.guestTools
+			a.mu.Unlock()
+			if mgr != nil && gt != nil {
+				vals := mgr.GetSettings(builtin.IDClipboard, vmName, false)
+				pol := clipboardPolicyFromMap(vals)
 				ref, ok := driver.ParseVMRef(vmName)
 				if !ok {
 					ref = driver.NewVMRef("", vmName)
@@ -553,6 +554,33 @@ func clipboardPolicyFromMap(vals map[string]any) guesttools.ClipboardPolicy {
 				v = 16
 			}
 			p.MaxImageBytes = v << 20
+		}
+	}
+	if v, ok := vals["sync_files"].(bool); ok {
+		p.SyncFiles = v
+	}
+	switch v := vals["max_file_mb"].(type) {
+	case float64:
+		if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			mb := int(math.Round(v))
+			if mb < guesttools.MinClipboardMaxFileMB {
+				mb = guesttools.MinClipboardMaxFileMB
+			}
+			if mb > guesttools.MaxClipboardMaxFileMB {
+				mb = guesttools.MaxClipboardMaxFileMB
+			}
+			p.MaxFileBytes = mb << 20
+		}
+	case int:
+		if v > 0 {
+			mb := v
+			if mb < guesttools.MinClipboardMaxFileMB {
+				mb = guesttools.MinClipboardMaxFileMB
+			}
+			if mb > guesttools.MaxClipboardMaxFileMB {
+				mb = guesttools.MaxClipboardMaxFileMB
+			}
+			p.MaxFileBytes = mb << 20
 		}
 	}
 	return p
