@@ -55,32 +55,43 @@ function activeWindow() {
 }
 
 function postReport(url, token, generation, window) {
-    const request = $.NSMutableURLRequest.requestWithURL(url)
-    request.HTTPMethod = $('POST')
-    request.timeoutInterval = 1
-    request.setValueForHTTPHeaderField($('Bearer ' + token), $('Authorization'))
-    request.setValueForHTTPHeaderField($('application/json'), $('Content-Type'))
-    request.HTTPBody = $(JSON.stringify({generation, window})).dataUsingEncoding($.NSUTF8StringEncoding)
-    const response = Ref()
-    $.NSURLConnection.sendSynchronousRequestReturningResponseError(request, response, null)
-    const http = response[0]
-    return http && !http.isNil() ? Number(http.statusCode) : 0
+    const config = [
+        'url = ' + JSON.stringify(url),
+        'header = ' + JSON.stringify('Authorization: Bearer ' + token),
+        'header = "Content-Type: application/json"',
+        'data-raw = ' + JSON.stringify(JSON.stringify({generation, window})),
+    ]
+    const task = $.NSTask.alloc.init
+    const input = $.NSPipe.pipe
+    const output = $.NSPipe.pipe
+    task.launchPath = '/usr/bin/curl'
+    task.arguments = $(['-q', '--noproxy', '*', '-sm', '1', '-o', '/dev/null', '-w', '%{http_code}', '-K', '-'])
+    task.standardInput = input
+    task.standardOutput = output
+    task.standardError = $.NSFileHandle.fileHandleWithNullDevice
+    task.launch
+    try { input.fileHandleForWriting.writeData($(config.join('\n') + '\n').dataUsingEncoding($.NSUTF8StringEncoding)) }
+    finally { input.fileHandleForWriting.closeFile }
+    const data = output.fileHandleForReading.readDataToEndOfFile
+    task.waitUntilExit
+    return task.terminationStatus === 0 ? Number($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js) : 0
 }
 
 function run(args) {
     const generation = Number(args[0])
     if (!Number.isSafeInteger(generation) || generation <= 0) return
     const env = $.NSProcessInfo.processInfo.environment
-    const host = env.objectForKey($('REIMS_HOST_URL'))
-    const token = env.objectForKey($('REIMS_TOKEN'))
-    if (!host || host.isNil() || !token || token.isNil()) return
-    const url = $.NSURL.URLWithString($(host.js + '/v1/active-window'))
-    if (!url || url.isNil()) return
+    const hostValue = env.objectForKey($('REIMS_HOST_URL'))
+    const tokenValue = env.objectForKey($('REIMS_TOKEN'))
+    const host = hostValue && !hostValue.isNil() ? hostValue.js.replace(/\/+$/, '') : ''
+    const token = tokenValue && !tokenValue.isNil() ? tokenValue.js : ''
+    if (!/^http:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):\d{1,5}$/i.test(host) || !token || /[\r\n\0]/.test(token)) return
+    const url = host + '/v1/active-window'
     while (true) {
         let window
         try { window = activeWindow() } catch (_) { window = null }
         let status
-        try { status = postReport(url, token.js, generation, window) } catch (_) { status = 0 }
+        try { status = postReport(url, token, generation, window) } catch (_) { status = 0 }
         if (status === 401 || status === 403 || status === 409) return
         delay(status === 204 ? 0.25 : 1)
     }

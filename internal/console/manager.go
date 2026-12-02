@@ -169,6 +169,12 @@ func (m *Manager) SendKey(ctx context.Context, vmDir, key string, down bool) err
 	})
 }
 
+func (m *Manager) ReleaseInputs(ctx context.Context, vmDir string, keys, buttons []string) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.ReleaseInputs(conn, keys, buttons)
+	})
+}
+
 func (m *Manager) MouseClick(ctx context.Context, vmDir, button string) error {
 	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
 		if err := qmp.MouseButton(conn, button, true); err != nil {

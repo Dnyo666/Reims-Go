@@ -128,7 +128,7 @@ func (a *App) stopAppWindow() {
 		return
 	}
 	run.cancel()
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-run.done:

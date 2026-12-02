@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,6 +36,7 @@ type Console interface {
 	MouseButton(context.Context, string, string, bool) error
 	MouseScroll(context.Context, string, int, bool) error
 	SendKey(context.Context, string, string, bool) error
+	ReleaseInputs(context.Context, string, []string, []string) error
 }
 
 type SessionOptions struct {
@@ -230,7 +233,7 @@ func (s *session) run(ctx context.Context, title string, first ViewerFrame) erro
 	var firstCaptureError time.Time
 	go func() {
 		defer close(done)
-		if err := s.forwardInput(ctx, queue); err != nil && ctx.Err() == nil {
+		if err := s.forwardInput(ctx, queue); err != nil && !errors.Is(err, context.Canceled) {
 			fail(err)
 		}
 	}()
@@ -264,23 +267,28 @@ func (s *session) run(ctx context.Context, title string, first ViewerFrame) erro
 	}
 }
 
-func (s *session) forwardInput(ctx context.Context, queue *inputQueue) error {
+func (s *session) forwardInput(ctx context.Context, queue *inputQueue) (result error) {
 	keys := make(map[string]bool)
 	buttons := make(map[string]bool)
-	release := func() {
-		// A local window can close while the guest holds a modifier or button.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	release := func(timeout time.Duration) error {
+		if len(keys)+len(buttons) == 0 {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		for key := range keys {
-			_ = s.Console.SendKey(ctx, s.VMDir, key, false)
-			delete(keys, key)
+		err := s.Console.ReleaseInputs(ctx, s.VMDir, slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(buttons)))
+		if err == nil {
+			clear(keys)
+			clear(buttons)
 		}
-		for button := range buttons {
-			_ = s.Console.MouseButton(ctx, s.VMDir, button, false)
-			delete(buttons, button)
-		}
+		return err
 	}
-	defer release()
+	defer func() {
+		// Allow an in-flight QEMU readback to finish before releasing input.
+		if err := release(4 * time.Second); err != nil {
+			result = fmt.Errorf("release app window input: %w", err)
+		}
+	}()
 	checkWindow := time.NewTicker(500 * time.Millisecond)
 	defer checkWindow.Stop()
 	var missingSince time.Time
@@ -294,7 +302,9 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) error {
 				missingSince = time.Time{}
 			} else if missingSince.IsZero() {
 				missingSince = time.Now()
-				release()
+				if err := release(frameTimeout); err != nil {
+					return fmt.Errorf("release app window input: %w", err)
+				}
 				wheel = 0
 			} else if time.Since(missingSince) > 4*time.Second {
 				return ErrNoWindow
@@ -302,7 +312,9 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) error {
 		case <-queue.ready:
 			event := queue.pop()
 			if event.Kind == ViewerClose || (event.Kind == ViewerFocus && !event.Down) {
-				release()
+				if err := release(frameTimeout); err != nil {
+					return fmt.Errorf("release app window input: %w", err)
+				}
 				wheel = 0
 				continue
 			}

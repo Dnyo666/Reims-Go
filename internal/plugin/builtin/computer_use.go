@@ -27,6 +27,7 @@ type ComputerUseService interface {
 	MouseScroll(ctx context.Context, vmDir string, delta int, horizontal bool) error
 	PressKey(ctx context.Context, vmDir, key string, modifiers ...string) error
 	SendKey(ctx context.Context, vmDir, key string, down bool) error
+	ReleaseInputs(ctx context.Context, vmDir string, keys, buttons []string) error
 }
 
 func defComputerUse(ver string, desiredFn func(string, bool) bool) plugin.PluginDef {

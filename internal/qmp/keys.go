@@ -117,6 +117,24 @@ func SendKey(q Executor, key string, down bool) error {
 	return sendKeys(q, down, key)
 }
 
+// ReleaseInputs clears held keys and pointer buttons in one QMP input report.
+func ReleaseInputs(q Executor, keys, buttons []string) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	if len(keys)+len(buttons) == 0 {
+		return nil
+	}
+	events := make([]map[string]any, 0, len(keys)+len(buttons))
+	for _, key := range keys {
+		events = append(events, keyEvent(key, false))
+	}
+	for _, button := range buttons {
+		events = append(events, mouseButtonEvent(button, false))
+	}
+	return q.Execute("input-send-event", map[string]any{"events": events})
+}
+
 // TypeStrokes presses and releases each key in turn, holding it for hold and
 // waiting gap before the next, so the guest's USB keyboard queue never fills.
 // On any error or cancel it releases Shift so no modifier is left held down.
