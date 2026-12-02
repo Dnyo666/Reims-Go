@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const MaxFrameBytes = 8 << 20
@@ -31,7 +33,14 @@ func PipeName() string {
 	if err != nil {
 		exe = "reims-go"
 	}
+	return pipeNameForExecutable(exe)
+}
+
+func pipeNameForExecutable(exe string) string {
 	identity := filepath.Clean(exe)
+	if runtime.GOOS == "windows" {
+		identity = strings.ToLower(identity)
+	}
 	sum := sha256.Sum256([]byte(identity))
 	userScope := currentUserScope()
 	return `\\.\pipe\reims-go-control-` + hex.EncodeToString(sum[:8]) + "-" + userScope
