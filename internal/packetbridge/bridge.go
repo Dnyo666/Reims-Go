@@ -43,6 +43,8 @@ type uplinkHub struct {
 	wg       sync.WaitGroup
 	mu       sync.RWMutex
 	bridges  map[*Bridge]bool
+	// refs 由 hubRegistry 保护，包含正在创建监听端点、尚未挂载的桥接。
+	refs int
 }
 
 var hubRegistry = struct {
@@ -99,18 +101,25 @@ func CheckAdapter(guid string, index int) error {
 	return err
 }
 
+func retainRegisteredHub(key string) *uplinkHub {
+	hubRegistry.Lock()
+	defer hubRegistry.Unlock()
+	h := hubRegistry.byGUID[key]
+	if h != nil {
+		h.refs++
+	}
+	return h
+}
+
 func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, error) {
 	iface, wireless, err := resolveAdapter(guid, index, wirelessOverride)
 	if err != nil {
 		return nil, err
 	}
 	key := strings.ToLower(strings.TrimSpace(guid))
-	hubRegistry.Lock()
-	if existing := hubRegistry.byGUID[key]; existing != nil {
-		hubRegistry.Unlock()
+	if existing := retainRegisteredHub(key); existing != nil {
 		return existing, nil
 	}
-	hubRegistry.Unlock()
 
 	cap, err := openCapture(guid, iface.HardwareAddr.String(), !wireless)
 	if err != nil {
@@ -126,19 +135,22 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 		ctx:      ctx,
 		cancel:   cancel,
 		bridges:  map[*Bridge]bool{},
+		refs:     1,
 	}
 
 	hubRegistry.Lock()
 	if existing := hubRegistry.byGUID[key]; existing != nil {
+		existing.refs++
 		hubRegistry.Unlock()
 		cancel()
 		cap.close()
 		return existing, nil
 	}
+	// 先登记接收协程，再发布 hub，关闭者始终能等待完整的协程生命周期。
+	h.wg.Add(1)
 	hubRegistry.byGUID[key] = h
 	hubRegistry.Unlock()
 
-	h.wg.Add(1)
 	go h.receive()
 	return h, nil
 }
@@ -158,8 +170,16 @@ func releaseBridgeFromHub(h *uplinkHub, b *Bridge) {
 	var shutdown bool
 	hubRegistry.Lock()
 	h.mu.Lock()
-	delete(h.bridges, b)
-	if len(h.bridges) == 0 && hubRegistry.byGUID[h.key] == h {
+	if b != nil {
+		if !h.bridges[b] {
+			h.mu.Unlock()
+			hubRegistry.Unlock()
+			return
+		}
+		delete(h.bridges, b)
+	}
+	h.refs--
+	if h.refs == 0 && hubRegistry.byGUID[h.key] == h {
 		delete(hubRegistry.byGUID, h.key)
 		shutdown = true
 	}
@@ -292,7 +312,7 @@ func Open(cfg Config) (*Bridge, error) {
 	}
 	listener, err := openBridgeListener(&cfg)
 	if err != nil {
-		// 若 hub 尚无其他挂载，释放本次打开的 hub。
+		// 监听失败也要释放预留引用，不影响已经挂载或正在创建的其他桥接。
 		releaseBridgeFromHub(hub, nil)
 		return nil, err
 	}

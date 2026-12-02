@@ -56,10 +56,11 @@ type HostCallbacks struct {
 	GuestToolsImg             func(vmName string) string
 	BuildGuestToolsImage      func(vmName, vmDir string) error
 	PrepareVMNetwork          func(context.Context, string, bool) (func(), error)
-	RestorePacketBridges      func()
-	StopPacketBridges         func()
-	OnInstallGuidesChanged    func()
-	SyncInstallGuides         func()
+	// 返回取消并等待本次恢复任务结束的清理函数，由插件 scope 先于通道释放执行。
+	RestorePacketBridges   func(context.Context) func()
+	StopPacketBridges      func()
+	OnInstallGuidesChanged func()
+	SyncInstallGuides      func()
 	// GetSetting returns a saved plugin setting value (empty vmName = app scope).
 	GetSetting func(pluginID, vmName, key string) (any, bool)
 }
@@ -394,16 +395,17 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 		Source:  plugin.SourceBuiltin,
 		Trust:   plugin.TrustOfficial,
 		Desired: desiredFn(IDNpcapBridge, true),
-		Activate: func(_ context.Context, sc *plugin.Scope) error {
+		Activate: func(ctx context.Context, sc *plugin.Scope) error {
 			sc.Provide(ServiceNpcapBridge, "1.0.0", struct{}{})
-			if cb.RestorePacketBridges != nil {
-				cb.RestorePacketBridges()
-			}
 			sc.OnDispose(func() {
 				if cb.StopPacketBridges != nil {
 					cb.StopPacketBridges()
 				}
 			})
+			if cb.RestorePacketBridges != nil {
+				// 激活请求结束不取消常驻任务；任务生命周期由本插件 scope 管理。
+				sc.OnDispose(cb.RestorePacketBridges(context.WithoutCancel(ctx)))
+			}
 			sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
 				Event:   plugin.EventVMBeforeStart,
 				Builtin: true,

@@ -93,16 +93,17 @@ func vmNameFromKey(key string) string {
 }
 
 type App struct {
-	packetMu       sync.Mutex
-	packetBridges  map[string]*packetbridge.Bridge
-	vmNetworkLocks sync.Map
-	ctx            context.Context
-	mu             sync.Mutex
-	cfg            *config.Config
-	transitions    map[string]string
-	pendingChanges map[string][]PendingChange
-	rebootWatchers map[string]rebootWatcherEntry
-	nextWatcherID  uint64
+	packetMu             sync.Mutex
+	packetBridges        map[string]*packetbridge.Bridge
+	packetBridgesStopped bool
+	vmNetworkLocks       sync.Map
+	ctx                  context.Context
+	mu                   sync.Mutex
+	cfg                  *config.Config
+	transitions          map[string]string
+	pendingChanges       map[string][]PendingChange
+	rebootWatchers       map[string]rebootWatcherEntry
+	nextWatcherID        uint64
 
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
@@ -116,7 +117,7 @@ type App struct {
 	quitMode       string
 	vmStarts       sync.WaitGroup
 	lastVMs        []driver.VMListItem
-	lastVMsAt      time.Time     // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMsAt      time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	lastVMListErr  error
 	pollWake       chan struct{} // wakePoll: run pollVMs now instead of at its next tick
 	diskPaths      map[string]cachedDiskPath

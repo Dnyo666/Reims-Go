@@ -556,6 +556,9 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 	name := d.Name
 	a.packetMu.Lock()
 	defer a.packetMu.Unlock()
+	if a.packetBridgesStopped {
+		return nil, networkmsg.Error("plugin_disabled", nil)
+	}
 	if a.packetBridges == nil {
 		a.packetBridges = map[string]*packetbridge.Bridge{}
 	}
@@ -605,11 +608,30 @@ func (a *App) stopPacketBridge(name string) {
 
 func (a *App) closePacketBridges() {
 	a.packetMu.Lock()
+	a.packetBridgesStopped = true
 	bridges := a.packetBridges
 	a.packetBridges = nil
 	a.packetMu.Unlock()
 	for _, bridge := range bridges {
 		bridge.Close()
+	}
+}
+
+// startPacketBridgeRestore 同步开放本次激活的桥接入口，返回取消并等待恢复任务的清理函数。
+// 停用先等待任务退出，再由 closePacketBridges 在同一把锁下关闭入口并释放所有通道。
+func (a *App) startPacketBridgeRestore(parent context.Context, restore func(context.Context)) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	a.packetMu.Lock()
+	a.packetBridgesStopped = false
+	a.packetMu.Unlock()
+	go func() {
+		defer close(done)
+		restore(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 
@@ -667,7 +689,7 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 }
 
 func (a *App) registerExistingPacketBridges(ctx context.Context) {
-	if !a.npcapPluginEnabled() {
+	if ctx.Err() != nil || !a.npcapPluginEnabled() {
 		return
 	}
 	c, err := a.client()
@@ -679,6 +701,9 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 		return
 	}
 	for _, vm := range vms {
+		if ctx.Err() != nil {
+			return
+		}
 		if vm.State != "running" {
 			continue
 		}

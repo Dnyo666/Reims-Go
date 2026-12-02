@@ -166,10 +166,12 @@ func (a *App) initPlugins() {
 		},
 		BuildGuestToolsImage: a.buildGuestToolsImage,
 		PrepareVMNetwork:     a.prepareManagedVMNetwork,
-		RestorePacketBridges: func() {
-			if a.dataRootUsable() {
-				go a.registerExistingPacketBridges(a.baseCtx())
-			}
+		RestorePacketBridges: func(ctx context.Context) func() {
+			return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
+				if a.dataRootUsable() {
+					a.registerExistingPacketBridges(ctx)
+				}
+			})
 		},
 		StopPacketBridges: a.closePacketBridges,
 		OnInstallGuidesChanged: func() {

@@ -188,8 +188,9 @@ func TestNpcapBridgePluginLifecycleZeroResidue(t *testing.T) {
 	root := t.TempDir()
 	cb := HostCallbacks{
 		GetConfig: func() config.Config { return config.Config{DataRoot: root} },
-		RestorePacketBridges: func() {
+		RestorePacketBridges: func(context.Context) func() {
 			restored++
+			return nil
 		},
 		StopPacketBridges: func() {
 			stopped++
@@ -274,5 +275,43 @@ func TestNpcapBridgePluginLifecycleZeroResidue(t *testing.T) {
 	}
 	if _, ok := ledger.Owners[IDNpcapBridge]; ok {
 		t.Fatalf("disabled npcap-bridge left residue in ledger: %+v", ledger.Owners)
+	}
+}
+
+func TestNpcapBridgeRestorationBelongsToPluginScope(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	var restoreCtx context.Context
+	restoreFinished := make(chan struct{})
+	stopped := false
+	cb := HostCallbacks{
+		RestorePacketBridges: func(parent context.Context) func() {
+			var cancel context.CancelFunc
+			restoreCtx, cancel = context.WithCancel(parent)
+			go func() { <-restoreCtx.Done(); close(restoreFinished) }()
+			return func() { cancel(); <-restoreFinished }
+		},
+		StopPacketBridges: func() {
+			select {
+			case <-restoreFinished:
+				stopped = true
+			default:
+				t.Error("恢复任务退出之前已经释放桥接通道")
+			}
+		},
+	}
+	if err := RegisterAll(reg, cb, nil); err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	reg.Reconcile(requestCtx)
+	cancelRequest()
+	if restoreCtx == nil || restoreCtx.Err() != nil {
+		t.Fatal("激活请求结束取消了常驻恢复任务")
+	}
+	if err := reg.SetDesired(context.Background(), IDNpcapBridge, false); err != nil {
+		t.Fatal(err)
+	}
+	if !stopped || restoreCtx.Err() == nil {
+		t.Fatal("插件停用没有先取消并等待恢复任务")
 	}
 }
