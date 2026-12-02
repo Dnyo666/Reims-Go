@@ -20,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
@@ -93,13 +94,18 @@ func vmNameFromKey(key string) string {
 }
 
 type App struct {
-	ctx            context.Context
-	mu             sync.Mutex
-	cfg            *config.Config
-	transitions    map[string]string
-	pendingChanges map[string][]PendingChange
-	rebootWatchers map[string]rebootWatcherEntry
-	nextWatcherID  uint64
+	packetMu             sync.Mutex
+	packetBridges        map[string]*packetbridge.Bridge
+	packetBridgesStopped bool
+	vmNetworkLocks       sync.Map
+	vmNetworkLocksMu     sync.Mutex
+	ctx                  context.Context
+	mu                   sync.Mutex
+	cfg                  *config.Config
+	transitions          map[string]string
+	pendingChanges       map[string][]PendingChange
+	rebootWatchers       map[string]rebootWatcherEntry
+	nextWatcherID        uint64
 
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
@@ -212,6 +218,7 @@ func (a *App) startup(ctx context.Context) {
 		a.startIMEBridge()
 		if a.dataRootUsable() {
 			go a.registerExistingGuestTools(pollCtx)
+			go a.registerExistingPacketBridges(pollCtx)
 		}
 	}
 	go a.finishAppUpdate()
@@ -255,6 +262,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.closePacketBridges()
 	if a.stopPoll != nil {
 		a.stopPoll()
 	}
@@ -435,12 +443,35 @@ func (a *App) pollVMs(ctx context.Context) {
 			_, ok := liveVMs[name]
 			return !ok
 		})
+		var stoppedBridges []string
+		for _, prev := range a.lastVMs {
+			if prev.State != "running" || prev.DriverID != driver.BuiltinReimsMacOSDriverID {
+				continue
+			}
+			key := vmKeyForDriver(prev.DriverID, prev.Name)
+			tr := a.transitions[key]
+			if tr == "starting" || tr == "resuming" {
+				continue
+			}
+			for _, cur := range vms {
+				if cur.DriverID == prev.DriverID && cur.Name == prev.Name && cur.State != "running" {
+					stoppedBridges = append(stoppedBridges, cur.Name)
+					break
+				}
+			}
+		}
 		gt := a.guestTools
 		a.lastVMs = append([]driver.VMListItem(nil), vms...)
 		a.lastVMsAt = time.Now()
 		listRecovered := a.lastVMListErr != nil
 		a.lastVMListErr = nil
 		a.mu.Unlock()
+		for _, vmName := range stoppedBridges {
+			a.stopPacketBridge(vmName)
+			if gt != nil {
+				gt.StopManagementNetwork(vmName)
+			}
+		}
 		prunePinnedPIDs(pinnedPIDs, vms)
 		prunePinnedPIDs(guideCheckedPIDs, vms)
 		guideMgr := a.getInstallGuideManager()
@@ -460,6 +491,9 @@ func (a *App) pollVMs(ctx context.Context) {
 		}
 		for key := range removedVMs {
 			name := vmNameFromKey(key)
+			if ref, ok := driver.ParseVMRef(key); ok && ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+				a.stopPacketBridge(name)
+			}
 			a.forgetComputerUseOwnedVM(key)
 			a.mu.Lock()
 			delete(a.transitions, key)

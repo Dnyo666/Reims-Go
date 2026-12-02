@@ -58,6 +58,7 @@ func (a *App) SuspendVMWithDriver(driverID, name string) error {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
 		stopVMMonitor(ref.Name)
+		a.stopPacketBridge(ref.Name)
 	}
 	if gt != nil {
 		gt.UnregisterVM(key)

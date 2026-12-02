@@ -95,7 +95,7 @@ func run(args []string) (i18n.Locale, error) {
 	case "runtime":
 		return loc, cmdRuntime(cfg, loc, rest[1:])
 	case "vm":
-		return loc, cmdVM(cfg, loc, rest[1:], *dataRootFlag == "")
+		return loc, cmdVM(cfg, loc, rest[1:], canHandoffDataRoot(cfg.DataRoot))
 	case "installer":
 		return loc, cmdInstaller(cfg, loc, rest[1:])
 	case "plugin":
@@ -536,7 +536,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: reims-go vm resume [--driver <id>] <name>")
 		}
-		return resumeVM(ctx, cfg, *driverID, fs.Arg(0))
+		return resumeVM(ctx, cfg, *driverID, fs.Arg(0), viaWindow)
 	case "discard-suspend":
 		fs := flag.NewFlagSet("vm discard-suspend", flag.ContinueOnError)
 		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")

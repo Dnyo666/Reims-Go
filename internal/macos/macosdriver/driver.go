@@ -40,6 +40,7 @@ type Options struct {
 	ColdRebootEnabled      func() bool
 	MigrateLedger          func(*plugin.ArgLedger)
 	PrepareGuestToolsImage func(string, string) error
+	PrepareNetwork         func(context.Context, string, bool) (func(), error)
 }
 
 type ReimsMacOSDriver struct {

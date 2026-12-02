@@ -157,7 +157,7 @@ func (a *App) initPlugins() {
 					return guesttools.VMConfig{}, os.ErrNotExist
 				}
 			}
-			return a.loadAndRegisterGuestTools(srv, port, dir, name, epoch)
+			return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
 		},
 		OnIMEText: func(target host.IMETarget, text string) {
 			go a.injectRemoteText(target.VMName, target.VMDir, text)
@@ -172,6 +172,15 @@ func (a *App) initPlugins() {
 			return a.guestToolsImagePath(vmName)
 		},
 		BuildGuestToolsImage: a.buildGuestToolsImage,
+		PrepareVMNetwork:     a.prepareManagedVMNetwork,
+		RestorePacketBridges: func(ctx context.Context) func() {
+			return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
+				if a.dataRootUsable() {
+					a.registerExistingPacketBridges(ctx)
+				}
+			})
+		},
+		StopPacketBridges: a.closePacketBridges,
 		OnInstallGuidesChanged: func() {
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)

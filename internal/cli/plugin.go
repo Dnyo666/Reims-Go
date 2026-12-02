@@ -42,6 +42,9 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	}
 	cb := builtin.HostCallbacks{
 		GetConfig: func() config.Config { return *cfg },
+		PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
+			return nil, checkDirectMacOSNetwork(ctx, cfg, name)
+		},
 		Log: func(source, line string) {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
 		},

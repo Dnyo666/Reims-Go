@@ -85,6 +85,13 @@ type VMConfig struct {
 	DriveVolumes        map[string]string    `json:"drive_volumes,omitempty"`
 	SharedFolders       []SharedFolderConfig `json:"shared_folders,omitempty"`
 	GuestTimezone       string               `json:"guest_timezone,omitempty"`
+	ManagementOutPort   int                  `json:"management_out_port,omitempty"`
+	ManagementInPort    int                  `json:"management_in_port,omitempty"`
+	ManagementOutSock   string               `json:"management_out_sock,omitempty"`
+	ManagementInSock    string               `json:"management_in_sock,omitempty"`
+	// Runtime-only peer verification context for management relay connections (never persisted).
+	VMDir    string `json:"-"`
+	QEMUPath string `json:"-"`
 	// DriveRoots is a runtime-only test/platform override keyed by NormalizeDriveLetter.
 	// Persisted configuration stores drive letters only, never arbitrary host roots.
 	DriveRoots       map[string]string                          `json:"-"`
@@ -251,11 +258,11 @@ type registeredVM struct {
 
 	dropShares     *dropShareStore
 	dropDAVHandler *webdav.Handler
-	dropQueue    []*DropEvent
-	dropActive   map[string]*DropEvent
-	dropNotify   chan struct{}
-	dropWaiters  int
-	lastDropPoll time.Time
+	dropQueue      []*DropEvent
+	dropActive     map[string]*DropEvent
+	dropNotify     chan struct{}
+	dropWaiters    int
+	lastDropPoll   time.Time
 
 	injectMu     sync.Mutex
 	textSeq      uint64
@@ -271,6 +278,7 @@ type registeredVM struct {
 // (reachable from QEMU SLIRP guests as http://10.0.2.2:<port>).
 type Server struct {
 	mu               sync.RWMutex
+	management       map[string]*managementRelay
 	fileMu           sync.Mutex
 	clipWriteMu      sync.Mutex
 	clip             Clipboard
@@ -465,7 +473,12 @@ func (s *Server) Close(ctx context.Context) error {
 	s.listener = nil
 	s.port = 0
 	s.watchCancel = nil
+	relays := s.management
+	s.management = nil
 	s.mu.Unlock()
+	for _, relay := range relays {
+		relay.close()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -513,13 +526,13 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 		rand.Read(secret[:])
 		cur = &registeredVM{
 			hostDropToken: hex.EncodeToString(secret[:]),
-			key:        key,
-			name:       cfg.VMName,
-			dropShares: newDropShareStore(),
-			dropActive: make(map[string]*DropEvent),
-			dropNotify: make(chan struct{}),
-			textActive: make(map[string]*pendingTextInput),
-			textNotify: make(chan struct{}),
+			key:           key,
+			name:          cfg.VMName,
+			dropShares:    newDropShareStore(),
+			dropActive:    make(map[string]*DropEvent),
+			dropNotify:    make(chan struct{}),
+			textActive:    make(map[string]*pendingTextInput),
+			textNotify:    make(chan struct{}),
 		}
 		cur.dropDAVHandler = &webdav.Handler{
 			Prefix:     "/dav-drop/" + cur.name,
@@ -578,6 +591,8 @@ func (s *Server) UnregisterVM(vmKey string) {
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
+	relay := s.management[key]
+	delete(s.management, key)
 	if vm := s.vms[key]; vm != nil && vm.dropShares != nil {
 		vm.dropShares.clear()
 	}
@@ -589,6 +604,9 @@ func (s *Server) UnregisterVM(vmKey string) {
 		}
 	}
 	s.mu.Unlock()
+	if relay != nil {
+		relay.close()
+	}
 }
 
 // SetHostTextHandler registers a callback invoked when a host-side window hook

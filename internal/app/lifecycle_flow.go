@@ -198,6 +198,9 @@ func (a *App) stopVMWithDriverCtx(ctx context.Context, driverID, name string, fo
 		a.mu.Unlock()
 		return err
 	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.stopPacketBridge(ref.Name)
+	}
 	a.mu.Lock()
 	delete(a.pendingChanges, key)
 	a.mu.Unlock()
@@ -311,6 +314,9 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		if err := svc.DeleteResolved(context.Background(), d, vm, keepFiles, w, w); err != nil {
 			return err
 		}
+	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.stopPacketBridge(ref.Name)
 	}
 	a.mu.Lock()
 	delete(a.pendingChanges, key)

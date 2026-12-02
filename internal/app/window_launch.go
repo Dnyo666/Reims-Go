@@ -45,22 +45,31 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 		go a.confirmVMWindowClose(w.CloseVM)
 		return
 	}
-	if w.StartVM == "" {
+	if w.StartVM == "" && w.ResumeVM == "" {
 		if secondLaunch && !w.Background {
 			a.ShowMainWindow()
 		}
 		return
 	}
 	name := w.StartVM
+	if w.ResumeVM != "" {
+		name = w.ResumeVM
+	}
 	result := a.startResultPath(w.StartResult)
 	if w.StartResult != "" && result == "" {
 		a.emitVMLog(name, "Ignored a start result path outside the Reims-Go temp folder: "+w.StartResult)
 	}
 	a.emitVMLog(name, "Start requested from the command line")
 	go func() {
-		capture := a.captureLogs(vmKey(name))
-		err := a.startHandedVM(w.StartDriver, name)
-		lines := a.releaseLogs(vmKey(name), capture)
+		key := vmKeyForDriver(w.StartDriver, name)
+		capture := a.captureLogs(key)
+		var err error
+		if w.ResumeVM != "" {
+			err = a.ResumeVMWithDriver(w.StartDriver, name)
+		} else {
+			err = a.startHandedVM(w.StartDriver, name)
+		}
+		lines := a.releaseLogs(key, capture)
 		if err != nil && len(lines) > 0 {
 			// StartVM's own error is often just "exit status 1"; the reason is
 			// in what it logged. The command line has no log panel to look at.
