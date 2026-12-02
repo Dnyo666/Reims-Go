@@ -266,6 +266,11 @@ func (a *App) ReadVMLogsWithDriver(driverID, name string, serial bool) (string, 
 }
 
 func (a *App) RestartVMWithDriver(driverID, name string) error {
+	if err := a.beginVMStart(); err != nil {
+		return err
+	}
+	defer a.vmStarts.Done()
+
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()

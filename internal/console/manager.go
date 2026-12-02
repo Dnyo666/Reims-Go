@@ -12,8 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 )
+
+const vmLifecycleLockFile = ".reims-go-vm-operation.lock"
 
 // Manager arbitrates screen and input operations so concurrent host features
 // never open competing QMP clients for the same VM.
@@ -242,13 +245,25 @@ func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmp
 	if operation == nil {
 		return errors.New("console operation is unavailable")
 	}
+	key, err := lockKey(vmDir)
+	if err != nil {
+		return err
+	}
+	nested := m.hasLockScope(ctx, key)
 	_, release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
 	}
 	defer release()
-	// QEMU serves one QMP client at a time. Keep the per-VM semaphore through
-	// this short-lived connection and close it before releasing the semaphore.
+	if !nested {
+		unlockFile, err := filelock.Acquire(ctx, filepath.Join(vmDir, vmLifecycleLockFile), 25*time.Millisecond)
+		if err != nil {
+			return err
+		}
+		defer unlockFile()
+	}
+	// QEMU serves one QMP client at a time. Keep both locks through this
+	// short-lived connection and close it before releasing them.
 	dial := m.dial
 	if dial == nil {
 		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {

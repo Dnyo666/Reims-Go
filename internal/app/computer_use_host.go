@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/thumb"
@@ -268,7 +269,7 @@ func (a *App) handleComputerUseVMDelete(ctx context.Context, raw json.RawMessage
 		return nil, err
 	}
 	if !a.computerUseOwned(pluginID, vm.Ref().Key()) {
-		return nil, fmt.Errorf("not_authorized: VM %q is not an MCP-owned temporary clone", vm.Name)
+		return nil, a.computerUseHostError("not_authorized", "err.computer_use.not_owned", i18n.Vars{"name": vm.Name})
 	}
 	if vm.State == "running" {
 		if err := a.stopVMWithDriverCtx(ctx, vm.DriverID, vm.Name, false); err != nil {
@@ -334,7 +335,7 @@ func (a *App) handleComputerUseVMSnapshotRestore(_ context.Context, raw json.Raw
 		return nil, err
 	}
 	if !a.computerUseOwned(pluginID, vm.Ref().Key()) {
-		return nil, errors.New("confirmation_required: restoring a user VM requires confirmation in Reims-Go")
+		return nil, a.computerUseHostError("confirmation_required", "err.computer_use.restore_confirmation", i18n.Vars{"name": vm.Name})
 	}
 	if err := a.RestoreSnapshotWithDriver(vm.DriverID, vm.Name, req.Name); err != nil {
 		return nil, err
@@ -370,14 +371,15 @@ func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (d
 		return driver.VMInfo{}, err
 	}
 	if driver.CanonicalDriverID(vm.DriverID) != builtin.IDDriverReimsMacOS {
-		return driver.VMInfo{}, fmt.Errorf("computer_use_unavailable: driver %q does not support computer use", vm.DriverID)
+		return driver.VMInfo{}, a.computerUseHostError("computer_use_unavailable", "err.computer_use.unsupported_driver", nil)
 	}
 	current, ok := a.polledVMForDriver(vm.DriverID, vm.Name)
 	if !ok || current.State != "running" || current.PID == nil || *current.PID <= 0 {
-		return driver.VMInfo{}, fmt.Errorf("vm_not_running: VM %q is not running", vm.Name)
+		return driver.VMInfo{}, a.computerUseHostError("vm_not_running", "err.computer_use.vm_not_running", i18n.Vars{"name": vm.Name})
 	}
 	if phase := computerUseVMPhase(vm); phase != "normal" {
-		return driver.VMInfo{}, fmt.Errorf("confirmation_required: VM %q is in %s phase", vm.Name, phase)
+		phaseLabel := i18n.M(a.computerUseLocale(), "err.computer_use.phase."+phase, nil)
+		return driver.VMInfo{}, a.computerUseHostError("confirmation_required", "err.computer_use.phase_confirmation", i18n.Vars{"name": vm.Name, "phase": phaseLabel})
 	}
 	if vm.Directory == "" {
 		vm.Directory = current.Dir
@@ -394,9 +396,23 @@ func (a *App) resolveAuthorizedComputerUseVMInfo(mgr *plugin.Manager, pluginID, 
 		return driver.VMInfo{}, err
 	}
 	if !a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key()) {
-		return driver.VMInfo{}, fmt.Errorf("not_authorized: MCP access is disabled for VM %q in plugin settings", vm.Name)
+		return driver.VMInfo{}, a.computerUseHostError("not_authorized", "err.computer_use.access_disabled", i18n.Vars{"name": vm.Name})
 	}
 	return vm, nil
+}
+
+func (a *App) computerUseHostError(code, key string, params i18n.Vars) error {
+	return fmt.Errorf("%s: %s", code, i18n.M(a.computerUseLocale(), key, params))
+}
+
+func (a *App) computerUseLocale() i18n.Locale {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	loc := i18n.ZhCN
+	if a.cfg != nil {
+		loc = a.cfg.Locale
+	}
+	return loc
 }
 
 func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
@@ -452,18 +468,25 @@ func writeComputerUseOwnership(vmDir, pluginID, vmKey string) error {
 		return err
 	}
 	path := filepath.Join(vmDir, computerUseOwnershipFile)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.CreateTemp(vmDir, computerUseOwnershipFile+".tmp-")
 	if err != nil {
-		return fmt.Errorf("create temporary VM ownership marker: %w", err)
+		return fmt.Errorf("stage temporary VM ownership marker: %w", err)
 	}
-	if _, writeErr := file.Write(append(data, '\n')); writeErr != nil {
+	tempPath := file.Name()
+	defer os.Remove(tempPath)
+	if _, err := file.Write(append(data, '\n')); err != nil {
 		_ = file.Close()
-		_ = os.Remove(path)
-		return fmt.Errorf("write temporary VM ownership marker: %w", writeErr)
+		return fmt.Errorf("write temporary VM ownership marker: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync temporary VM ownership marker: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
 		return fmt.Errorf("close temporary VM ownership marker: %w", err)
+	}
+	if err := os.Link(tempPath, path); err != nil {
+		return fmt.Errorf("publish temporary VM ownership marker: %w", err)
 	}
 	return nil
 }
