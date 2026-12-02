@@ -22,7 +22,7 @@ import {
   hidpiLooksLike,
   hostDisplayAdvice,
   hostDisplayDesc,
-  recommendedDisplayPresets,
+  windowDisplayPresets,
   recommendedMemoryGB,
   recommendedResolution,
   shortGPUName,
@@ -168,6 +168,7 @@ interface Props {
   driverID: string
   stats?: VMStats | null
   host: HostReport
+  fixedModeSupported?: boolean
   optimizations?: Optimization[]
   running: boolean
   onCopy?: (text: string) => void
@@ -181,7 +182,7 @@ interface Props {
   onSaved: () => void
 }
 
-export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onToast, onClose, onSaved }) => {
+export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, fixedModeSupported = false, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onToast, onClose, onSaved }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const irqOpt = findOptimization(optimizations, 'kernel_irqchip')
   const base = useMemo(() => baseline(detail, host), [detail, host])
@@ -294,7 +295,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     hidpi_advice: displayStatus.hidpi_advice,
     recommended_resolution: undefined,
   } : host, [host, displayStatus, activeTargetDisplay])
-  const presets = recommendedDisplayPresets(displayProfile)
+  const presets = windowDisplayPresets(displayProfile, fixedModeSupported)
   const fsPresets = fullscreenDisplayPresets(displayProfile)
   const activePresets: FullscreenDisplayPreset[] = form.borderless ? fsPresets : presets
   const presetHit = activePresets.some((p) => same('resolution', p.resolution, form.resolution))
@@ -1155,6 +1156,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
                       p.hidpi ? tr('hidpiPresetBadge') : '',
                       p.scaleBadge ?? '',
                       p.native ? tr('resNativeBadge') : '',
+                      p.scaleToFit ? tr('resScaleToFitWindow') : '',
                       p.recommended ? tr('recommendedBadge') : '',
                     ].filter(Boolean),
                   })),
