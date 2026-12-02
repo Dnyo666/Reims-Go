@@ -52,15 +52,40 @@ test("diffAnchors includes added, deleted, and context lines while selectDiffs t
 
   const comments = inlineComments(
     [
-      { path: "a.go", side: "RIGHT", line: 10, priority: "P2", body: "context anchor works" },
-      { path: "a.go", side: "LEFT", line: 11, priority: "P3", body: "deleted anchor works" },
-      { path: "a.go", side: "RIGHT", line: 99, priority: "P1", body: "out of range dropped" },
+      { path: "a.go", side: "RIGHT", line: 10, priority: "P2", impact: "correctness", trigger: "Existing configuration",
+        evidence: { side: "RIGHT", line: 11, text: "newLine" }, body: "Context anchor works" },
+      { path: "a.go", side: "LEFT", line: 11, priority: "P2", impact: "compatibility", trigger: "Upgrading from an old release",
+        evidence: { side: "LEFT", line: 11, text: "oldLine" }, body: "Deleted anchor works" },
+      { path: "a.go", side: "RIGHT", line: 99, priority: "P1", impact: "data", trigger: "Restoring a disk",
+        evidence: { side: "RIGHT", line: 11, text: "newLine" }, body: "Out of range is dropped" },
     ],
     selected.locations,
   );
   assert.equal(comments.length, 2);
   assert.equal(comments[0].line, 10);
   assert.equal(comments[1].side, "LEFT");
+});
+
+test("inlineComments drops nits and unsupported evidence and limits findings to three", () => {
+  const patch = "@@ -1 +1,5 @@\n existing guard\n+crash first\n+crash second\n+crash third\n+crash fourth";
+  const locations = new Map([["a.go", diffAnchors(patch)]]);
+  const finding = {
+    path: "a.go", side: "RIGHT", line: 2, priority: "P2", impact: "correctness", trigger: "Starting an existing VM",
+    evidence: { side: "RIGHT", line: 2, text: "crash first" }, body: "Starting an existing VM fails",
+  };
+  const comments = inlineComments([
+    { ...finding, priority: "P3" },
+    { ...finding, impact: "style" },
+    { ...finding, trigger: "" },
+    { ...finding, evidence: { side: "RIGHT", line: 1, text: "existing guard" } },
+    { ...finding, evidence: { side: "RIGHT", line: 2, text: "invented cause" } },
+    finding,
+    finding,
+    ...["second", "third", "fourth"].map((name, index) => ({
+      ...finding, line: index + 3, evidence: { side: "RIGHT", line: index + 3, text: "crash " + name },
+    })),
+  ], locations);
+  assert.deepEqual(comments.map(({ line }) => line), [2, 3, 4]);
 });
 
 test("extractPreviousReview returns latest bot review with stripped marker and changed files", () => {
@@ -114,4 +139,24 @@ test("reviewSummary overrides merge recommendation on conflicts or missing CI", 
   assert.match(conflictText, /修改后再审/);
   const noCIText = reviewSummary(chinese, assessment, { status: "unavailable" }, false, false, true);
   assert.match(noCIText, /待实测后再决定/);
+});
+
+test("reviewSummary only recommends fixes for verified findings or CI failures and omits empty sections", () => {
+  const assessment = {
+    value: "Adds a needed feature", upgrade: "", ui: "", implementation: "", decision: "changes",
+    reason: "Refactor the redundant guard", pending_checks: [],
+  };
+  const ci = { status: "completed", conclusion: "success", steps: [{ name: "CI tests", conclusion: "success" }] };
+  const clean = reviewSummary(chinese, assessment, ci, false, false, true);
+  assert.match(clean, /待实测后再决定/);
+  assert.doesNotMatch(clean, /修改后再审/);
+  assert.doesNotMatch(clean, /Refactor|界面规范与风格|实现精简与重复逻辑/);
+
+  const issue = reviewSummary(chinese, { ...assessment, decision: "merge" }, ci, false, false, true, true);
+  assert.match(issue, /修改后再审/);
+  assert.match(issue, /实质问题/);
+
+  const failed = reviewSummary(chinese, assessment, { ...ci, conclusion: "failure" }, false, false, true);
+  assert.match(failed, /修改后再审/);
+  assert.doesNotMatch(failed, /Refactor/);
 });
