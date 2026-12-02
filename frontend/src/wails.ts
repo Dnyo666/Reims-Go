@@ -196,6 +196,8 @@ export const events = {
   onTraySelectVM: (cb: (name: string) => void) => eventsOn('reims:tray-select-vm', cb),
   onTrayNewVM: (cb: () => void) => eventsOn('reims:tray-new-vm', cb),
   onTrayDiscardSuspend: (cb: (name: string) => void) => eventsOn('reims:tray-discard-suspend', cb),
+  // Closing the window while a download runs (internal/app/app.go beforeClose).
+  onConfirmCloseDownloads: (cb: () => void) => eventsOn('reims:confirm-close-downloads', cb),
   // Renderer health watchdog & crash reporting (internal/app/ui_health.go).
   onUIPing: (cb: () => void) => eventsOn('reims:ui-ping', cb),
   emitUIPong: () => eventsEmit('reims:ui-pong'),

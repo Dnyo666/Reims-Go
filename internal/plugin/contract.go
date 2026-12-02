@@ -172,7 +172,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"host.vm.spawn.ref":           ContractStable,
 	"host.vm.reportState":         ContractStable,
 	"driver.console":              ContractStable,
-	"host.download":               ContractExperimental,
+	"host.download":               ContractStable,
 	"host.elevate.request":        ContractExperimental,
 	"host.secret.materialize":     ContractStable,
 }

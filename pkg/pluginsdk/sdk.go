@@ -449,6 +449,49 @@ func (s *Server) MaterializeSecret(ctx context.Context, req MaterializeSecretReq
 	return resp.Path, err
 }
 
+// DownloadRequest asks the host to download URL to Dest. The plugin must
+// declare a `net:` permission for the URL's origin (HTTPS, or HTTP for
+// loopback). Dest is relative to the plugin's data folder, or an absolute path
+// inside it or inside a VM root the plugin's driver declared. SHA256 (or
+// SHA256URL with SHA256Name selecting a line) makes the host verify the file.
+type DownloadRequest struct {
+	URL        string `json:"url"`
+	SHA256     string `json:"sha256,omitempty"`
+	SHA256URL  string `json:"sha256_url,omitempty"`
+	SHA256Name string `json:"sha256_name,omitempty"`
+	Dest       string `json:"dest"`
+	Size       int64  `json:"size,omitempty"`
+	Label      string `json:"label,omitempty"`
+}
+
+// DownloadEvent is the payload of the host's `download/progress` notification.
+// Status is "running", "done", "failed" or "canceled".
+type DownloadEvent struct {
+	ID      string  `json:"id"`
+	Status  string  `json:"status"`
+	Done    int64   `json:"done"`
+	Total   int64   `json:"total"`
+	Percent float64 `json:"percent"`
+	Path    string  `json:"path,omitempty"`
+	Error   string  `json:"error,omitempty"`
+}
+
+// StartDownload has the host download a file in the background, with progress
+// in the host's task list. It returns the download ID that
+// `download/progress` notifications carry.
+func (s *Server) StartDownload(ctx context.Context, req DownloadRequest) (string, error) {
+	var resp struct {
+		ID string `json:"id"`
+	}
+	err := s.CallHost(ctx, "host/download.start", req, &resp)
+	return resp.ID, err
+}
+
+// CancelDownload stops one of this plugin's downloads.
+func (s *Server) CancelDownload(ctx context.Context, id string) error {
+	return s.CallHost(ctx, "host/download.cancel", map[string]any{"id": id}, nil)
+}
+
 // DiscardSecret deletes the files the host materialized for ref's VM, or only
 // path when it is set. It returns how many files were removed.
 func (s *Server) DiscardSecret(ctx context.Context, ref VMRef, path string) (int, error) {

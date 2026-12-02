@@ -47,6 +47,13 @@ func NewHarness(t *testing.T) *Harness {
 // TestHelperFakeDriver to MaybeServe and TestHelperFakeVM to MaybeRunVM.
 func (h *Harness) Add(mode, pluginID, driverID string) driver.Driver {
 	h.t.Helper()
+	return h.AddWithPermissions(mode, pluginID, driverID)
+}
+
+// AddWithPermissions is Add for a plugin that also declares extra permissions
+// (for example a `net:` origin).
+func (h *Harness) AddWithPermissions(mode, pluginID, driverID string, extra ...string) driver.Driver {
+	h.t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		h.t.Fatal(err)
@@ -73,7 +80,7 @@ func (h *Harness) Add(mode, pluginID, driverID string) driver.Driver {
 	if err := h.Registry.Register(plugin.PluginDef{
 		Manifest: plugin.Manifest{
 			ID: pluginID, Version: "1.0.0", Name: plugin.LocalizedText{EnUS: pluginID},
-			Permissions: []string{"driver:vm", "process:spawn", "vm:control"},
+			Permissions: append([]string{"driver:vm", "process:spawn", "vm:control"}, extra...),
 			Contributes: plugin.Contributes{GuestDrivers: []plugin.GuestDriverContribution{contrib}},
 		},
 		Source: plugin.SourceBuiltin, Desired: true,

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,6 +92,102 @@ func (b *Broker) SetVMStateHandler(fn func(pluginID string, rep ReportedVMState)
 // plugin declares it, the plugin's only driver when driverID is empty.
 func (b *Broker) ResolveRefDriver(pluginID, driverID string) (string, error) {
 	return b.resolveRefDriver(pluginID, driverID)
+}
+
+// IsLoopbackHost reports whether host names this machine's loopback.
+func IsLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func defaultPort(scheme string) string {
+	if scheme == "http" {
+		return "80"
+	}
+	return "443"
+}
+
+// netPermissionMatches reports whether a declared `net:` permission covers u.
+// The permission is either a full origin (`net:https://host[:port]`) or a bare
+// host (`net:host`, `net:host:port`).
+func netPermissionMatches(permission string, u *url.URL) bool {
+	spec, ok := strings.CutPrefix(strings.TrimSpace(permission), "net:")
+	if !ok || strings.TrimSpace(spec) == "" {
+		return false
+	}
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		port = defaultPort(u.Scheme)
+	}
+	if strings.Contains(spec, "://") {
+		origin, err := url.Parse(spec)
+		if err != nil || origin.Hostname() == "" || origin.Path != "" && origin.Path != "/" {
+			return false
+		}
+		oPort := origin.Port()
+		if oPort == "" {
+			oPort = defaultPort(origin.Scheme)
+		}
+		return origin.Scheme == u.Scheme && strings.EqualFold(origin.Hostname(), host) && oPort == port
+	}
+	if h, p, err := net.SplitHostPort(spec); err == nil {
+		return strings.EqualFold(h, host) && p == port
+	}
+	return spec == host
+}
+
+// AuthorizeNetOrigin checks that pluginID is active and may reach rawURL: the
+// URL must name a `net:` origin the plugin declared, use HTTPS (plain HTTP is
+// allowed for loopback only) and carry no user info.
+func (b *Broker) AuthorizeNetOrigin(pluginID, rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("invalid URL %q", rawURL)
+	}
+	if u.User != nil {
+		b.Audit(pluginID, "DENY", "URL with user info")
+		return errors.New("URLs with user info are not allowed")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !IsLoopbackHost(u.Hostname()) {
+			b.Audit(pluginID, "DENY", "plain HTTP to "+u.Hostname())
+			return fmt.Errorf("plain HTTP is only allowed for loopback hosts, not %q", u.Hostname())
+		}
+	default:
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	if b.reg == nil {
+		return errors.New("registry unavailable")
+	}
+	info, ok := b.reg.Info(pluginID)
+	if !ok {
+		return fmt.Errorf("unknown plugin %q", pluginID)
+	}
+	if info.State != StateActive && info.State != StateDegraded {
+		return fmt.Errorf("plugin %q is not active (state=%s)", pluginID, info.State)
+	}
+	if info.NeedsApproval {
+		return fmt.Errorf("plugin %q requires permission approval", pluginID)
+	}
+	for _, p := range info.Permissions {
+		if netPermissionMatches(p.Name, u) {
+			if !b.allowRate(pluginID, 120) {
+				b.Audit(pluginID, "RATE_LIMIT", "net:"+u.Host)
+				return fmt.Errorf("plugin %q exceeded Host API rate limit", pluginID)
+			}
+			return nil
+		}
+	}
+	b.Audit(pluginID, "DENY", "undeclared network origin "+u.Scheme+"://"+u.Host)
+	return fmt.Errorf("plugin %q has not declared net:%s://%s", pluginID, u.Scheme, u.Host)
 }
 
 func vmRefMapKey(driverID, name string) string {

@@ -9,6 +9,7 @@ func (a *App) hostHandlers(mgr *plugin.Manager, pluginID string) map[string]plug
 	for _, set := range []map[string]plugin.RPCRequestHandler{
 		a.computerUseHostHandlers(mgr, pluginID),
 		a.secretHostHandlers(mgr, pluginID),
+		a.downloadHostHandlers(mgr, pluginID),
 	} {
 		for method, handler := range set {
 			out[method] = handler

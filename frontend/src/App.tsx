@@ -97,6 +97,7 @@ export const App: React.FC = () => {
   const [affinityVersion, setAffinityVersion] = useState(0)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [discardSuspendTarget, setDiscardSuspendTarget] = useState<string | null>(null)
+  const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
@@ -1041,7 +1042,7 @@ export const App: React.FC = () => {
   // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
-    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate || closeDownloadsOpen
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
@@ -1072,6 +1073,9 @@ export const App: React.FC = () => {
     })
     return () => { offSelect(); offNew(); offDiscard() }
   }, [])
+
+  // Closing the window while a download runs asks first (beforeClose in Go).
+  useEffect(() => events.onConfirmCloseDownloads(() => setCloseDownloadsOpen(true)), [])
 
   // Native Wails file drag-and-drop delivery into the selected VM's shared folder.
   const dropTargetRef = useRef<{ name: string; ready: boolean }>({ name: '', ready: false })
@@ -1511,6 +1515,17 @@ export const App: React.FC = () => {
 
         {deleteTarget && (
           <DeleteDialog locale={locale} name={findVM(deleteTarget)?.name ?? deleteTarget} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} />
+        )}
+
+        {closeDownloadsOpen && (
+          <ConfirmDialog
+            title={tr('closeDownloadsTitle')}
+            description={tr('closeDownloadsDesc')}
+            cancelLabel={tr('cancel')}
+            confirmLabel={tr('closeDownloadsConfirm')}
+            onCancel={() => setCloseDownloadsOpen(false)}
+            onConfirm={() => { setCloseDownloadsOpen(false); void api.QuitApp() }}
+          />
         )}
 
         {discardSuspendTarget && (() => {

@@ -258,6 +258,12 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		wailsRuntime.WindowHide(ctx)
 		return true
 	}
+	if tasks.hasRunningDownload() {
+		// Closing now would abort a download: ask first. The window's
+		// confirmation calls QuitApp, which lets the next close through.
+		wailsRuntime.EventsEmit(ctx, "reims:confirm-close-downloads", true)
+		return true
+	}
 	return false
 }
 
