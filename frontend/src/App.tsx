@@ -353,6 +353,7 @@ export const App: React.FC = () => {
   useEffect(() => events.onHostDropAck((ack) => onHostDropAckRef.current(ack)), [])
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
+  const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
   const canSuspend = state?.can_suspend ?? false
 
@@ -1349,6 +1350,7 @@ export const App: React.FC = () => {
           <CreateWizard
             locale={locale}
             host={state.host}
+            fixedModeSupported={fixedModeSupported}
             tasks={Object.values(taskMap)}
             draft={wizardDraft}
             onClose={() => { setShowWizard(false); setWizardDraft(null) }}
@@ -1365,6 +1367,7 @@ export const App: React.FC = () => {
             driverID={selectedVM?.driver_id ?? ''}
             stats={latestVMStatsWithDriver(selectedVM?.driver_id ?? '', detail.name)}
             host={state.host}
+            fixedModeSupported={fixedModeSupported}
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
             onCopy={copy}

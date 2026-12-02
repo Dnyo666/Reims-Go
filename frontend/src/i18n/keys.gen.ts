@@ -807,6 +807,7 @@ export type I18nKey =
   | "resInvalid"
   | "resLooksLike"
   | "resNativeBadge"
+  | "resScaleToFitWindow"
   | "resetAll"
   | "resetField"
   | "resizeLogPanel"
