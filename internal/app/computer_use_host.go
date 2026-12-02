@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -519,7 +520,40 @@ func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
 		return err
 	}
 	a.syncComputerUseOwnership(vms)
-	return nil
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
+	var cleanupErrors []error
+	for _, item := range vms {
+		vm := driver.VMInfo{Name: item.Name, DriverID: item.DriverID, Directory: item.Dir}
+		marker, ok := readComputerUseOwnership(vm)
+		if !ok {
+			continue
+		}
+		if item.State == "running" {
+			stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			err := a.stopVMWithDriverCtx(stopCtx, item.DriverID, item.Name, false)
+			stopCancel()
+			if err != nil {
+				forceCtx, forceCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				forceErr := a.stopVMWithDriverCtx(forceCtx, item.DriverID, item.Name, true)
+				forceCancel()
+				if forceErr != nil {
+					cleanupErrors = append(cleanupErrors, errors.Join(
+						fmt.Errorf("stop orphaned temporary VM %q: %w", item.Name, err),
+						fmt.Errorf("force stop orphaned temporary VM %q: %w", item.Name, forceErr),
+					))
+					continue
+				}
+			}
+		}
+		if err := a.DeleteVMWithDriver(item.DriverID, item.Name, false); err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("delete orphaned temporary VM %q: %w", item.Name, err))
+			continue
+		}
+		a.markComputerUseOwnedVM(marker.PluginID, vm.Ref().Key(), false)
+	}
+	return errors.Join(cleanupErrors...)
 }
 
 func persistComputerUseOwnership(vm driver.VMInfo, pluginID, vmKey string) error {

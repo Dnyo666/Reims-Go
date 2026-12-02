@@ -300,6 +300,8 @@
   "err.runtime_not_installed": "未找到已激活的便携运行时，请先执行 `reims-go runtime install <归档路径>`",
   "err.macos.disabled": "「macOS 虚拟机支持」插件已停用，请先在插件页启用",
   "err.vm_not_running": "虚拟机 {name} 未运行",
+  "err.computer_use.disabled": "虚拟机交互服务已停用，请在插件页启用后重试",
+  "err.computer_use.unavailable": "虚拟机交互服务当前不可用",
   "err.computer_use.unsupported_driver": "当前虚拟机驱动不支持虚拟机交互",
   "err.computer_use.vm_not_running": "虚拟机 {name} 未运行",
   "err.computer_use.phase_confirmation": "虚拟机 {name} 处于 {phase} 阶段，操作需要先在 Reims-Go 中确认",
