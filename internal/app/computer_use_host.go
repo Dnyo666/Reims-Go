@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -20,6 +21,14 @@ import (
 const computerUsePreviewWidth = 1280
 const computerUseMaxTextRunes = 4000
 const computerUseSecretPluginID = "reims.agent"
+
+const computerUseOwnershipFile = ".reims-go-computer-use"
+
+type computerUseOwnership struct {
+	Version  int    `json:"version"`
+	PluginID string `json:"plugin_id"`
+	VMKey    string `json:"vm_key"`
+}
 
 func (a *App) computerUseHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
 	if mgr == nil || mgr.Broker() == nil {
@@ -237,6 +246,19 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 		}
 		return nil, err
 	}
+	cloneVM, err := a.resolveComputerUseVMInfo(cloneRef.Key())
+	if err != nil {
+		if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
+		}
+		return nil, err
+	}
+	if err := writeComputerUseOwnership(cloneVM.Directory, pluginID, cloneRef.Key()); err != nil {
+		if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
+		}
+		return nil, err
+	}
 	// The lifecycle service may not expose a newly-created VM until the next
 	// inventory poll. Return the canonical reference immediately so callers can
 	// start the clone without turning a successful clone into a false failure.
@@ -266,6 +288,7 @@ func (a *App) handleComputerUseVMDelete(ctx context.Context, raw json.RawMessage
 	if err := a.DeleteVMWithDriver(vm.DriverID, vm.Name, false); err != nil {
 		return nil, err
 	}
+	removeComputerUseOwnership(vm.Directory)
 	a.markComputerUseOwnedVM(pluginID, vm.Ref().Key(), false)
 	return map[string]any{"ok": true}, nil
 }
@@ -408,6 +431,86 @@ func (a *App) markComputerUseOwnedVM(pluginID, vmKey string, owned bool) {
 	} else {
 		delete(a.computerUseOwnedVMs[pluginID], vmKey)
 	}
+}
+
+func (a *App) forgetComputerUseOwnedVM(vmKey string) {
+	vmKey = strings.TrimSpace(vmKey)
+	if vmKey == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for pluginID, owned := range a.computerUseOwnedVMs {
+		delete(owned, vmKey)
+		if len(owned) == 0 {
+			delete(a.computerUseOwnedVMs, pluginID)
+		}
+	}
+}
+
+func writeComputerUseOwnership(vmDir, pluginID, vmKey string) error {
+	vmDir = strings.TrimSpace(vmDir)
+	pluginID = strings.TrimSpace(pluginID)
+	vmKey = strings.TrimSpace(vmKey)
+	if vmDir == "" || pluginID == "" || vmKey == "" {
+		return errors.New("temporary VM ownership metadata is incomplete")
+	}
+	data, err := json.Marshal(computerUseOwnership{Version: 1, PluginID: pluginID, VMKey: vmKey})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(vmDir, computerUseOwnershipFile)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temporary VM ownership marker: %w", err)
+	}
+	if _, writeErr := file.Write(append(data, '\n')); writeErr != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("write temporary VM ownership marker: %w", writeErr)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("close temporary VM ownership marker: %w", err)
+	}
+	return nil
+}
+
+func removeComputerUseOwnership(vmDir string) {
+	if strings.TrimSpace(vmDir) == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(vmDir, computerUseOwnershipFile))
+}
+
+func readComputerUseOwnership(vm driver.VMInfo) (computerUseOwnership, bool) {
+	if vm.Directory == "" || !strings.HasPrefix(vm.Name, "__agent-") {
+		return computerUseOwnership{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(vm.Directory, computerUseOwnershipFile))
+	if err != nil {
+		return computerUseOwnership{}, false
+	}
+	var marker computerUseOwnership
+	if json.Unmarshal(raw, &marker) != nil || marker.Version != 1 || marker.PluginID == "" || marker.VMKey != vm.Ref().Key() {
+		return computerUseOwnership{}, false
+	}
+	return marker, true
+}
+
+func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
+	vms, err := a.listVMsInternal(ctx)
+	if err != nil {
+		return err
+	}
+	for _, item := range vms {
+		vm := driver.VMInfo{Name: item.Name, DriverID: item.DriverID, Directory: item.Dir}
+		marker, ok := readComputerUseOwnership(vm)
+		if ok {
+			a.markComputerUseOwnedVM(marker.PluginID, marker.VMKey, true)
+		}
+	}
+	return nil
 }
 
 func computerUseVMPhase(vm driver.VMInfo) string {

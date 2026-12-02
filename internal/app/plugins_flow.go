@@ -226,6 +226,9 @@ func (a *App) initPlugins() {
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	mgr.Registry().Reconcile(context.Background())
+	if err := a.restoreComputerUseOwnedVMs(context.Background()); err != nil {
+		a.emitLog("plugin", "Could not restore temporary computer-use VM ownership: "+err.Error())
+	}
 	mgr.MarkBootComplete()
 	a.syncInputFilters()
 	a.syncKeymapRules()

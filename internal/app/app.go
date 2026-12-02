@@ -459,6 +459,7 @@ func (a *App) pollVMs(ctx context.Context) {
 		}
 		for key := range removedVMs {
 			name := vmNameFromKey(key)
+			a.forgetComputerUseOwnedVM(key)
 			a.mu.Lock()
 			delete(a.transitions, key)
 			delete(a.pendingChanges, key)
