@@ -355,6 +355,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			}
 			continue
 		}
+		a.syncComputerUseOwnership(vms)
 		watchExits(ctx, vms, exitWatched, a.wakePoll)
 		type pinCandidate struct {
 			name string

@@ -246,14 +246,7 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 		}
 		return nil, err
 	}
-	cloneVM, err := a.resolveComputerUseVMInfo(cloneRef.Key())
-	if err != nil {
-		if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
-		}
-		return nil, err
-	}
-	if err := writeComputerUseOwnership(cloneVM.Directory, pluginID, cloneRef.Key()); err != nil {
+	if _, err := a.persistComputerUseOwnership(pluginID, cloneRef.Key()); err != nil {
 		if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
 			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
 		}
@@ -503,14 +496,49 @@ func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	a.syncComputerUseOwnership(vms)
+	return nil
+}
+
+func (a *App) persistComputerUseOwnership(pluginID, vmKey string) (bool, error) {
+	vm, err := a.resolveComputerUseVMInfo(vmKey)
+	if err != nil || vm.Directory == "" {
+		// Driver inventories can lag behind a successful clone. The next VM
+		// inventory pass will retry persistence without discarding the clone.
+		return false, nil
+	}
+	if err := writeComputerUseOwnership(vm.Directory, pluginID, vmKey); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) syncComputerUseOwnership(vms []driver.VMListItem) {
 	for _, item := range vms {
 		vm := driver.VMInfo{Name: item.Name, DriverID: item.DriverID, Directory: item.Dir}
+		if vm.Directory == "" || !strings.HasPrefix(vm.Name, "__agent-") {
+			continue
+		}
 		marker, ok := readComputerUseOwnership(vm)
 		if ok {
 			a.markComputerUseOwnedVM(marker.PluginID, marker.VMKey, true)
+			continue
+		}
+		key := vm.Ref().Key()
+		a.mu.Lock()
+		var pluginIDs []string
+		for pluginID, owned := range a.computerUseOwnedVMs {
+			if owned[key] {
+				pluginIDs = append(pluginIDs, pluginID)
+			}
+		}
+		a.mu.Unlock()
+		for _, pluginID := range pluginIDs {
+			if err := writeComputerUseOwnership(vm.Directory, pluginID, key); err == nil {
+				break
+			}
 		}
 	}
-	return nil
 }
 
 func computerUseVMPhase(vm driver.VMInfo) string {
