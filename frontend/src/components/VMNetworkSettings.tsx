@@ -54,13 +54,18 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
       const next = await api.ApplyVMNetwork(name, mode, uplink)
       setState(next)
       setDependencyRefresh((value) => value + 1)
+      if (next.mode !== 'custom') setMode(next.mode as Mode)
       setUplink(next.uplink_guid)
       onSaved()
     } catch (err) {
       setError(parseAppError(err))
       // 失败后读取实际状态；回滚未完成时保留修复入口。
       try {
-        setState(await api.GetVMNetworkSettings(name))
+        const actual = await api.GetVMNetworkSettings(name)
+        setState(actual)
+        if (actual.mode !== 'custom') setMode(actual.mode as Mode)
+        setUplink(actual.uplink_guid)
+        setDependencyRefresh((value) => value + 1)
       } catch (refreshError) {
         console.warn('[network] refresh settings after apply failure:', refreshError)
       }

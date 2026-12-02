@@ -97,6 +97,7 @@ type App struct {
 	packetBridges        map[string]*packetbridge.Bridge
 	packetBridgesStopped bool
 	vmNetworkLocks       sync.Map
+	vmNetworkLocksMu     sync.Mutex
 	ctx                  context.Context
 	mu                   sync.Mutex
 	cfg                  *config.Config

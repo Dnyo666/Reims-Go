@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -291,23 +292,8 @@ func (a *App) startVMLegacy(name string) error {
 			}
 		}
 	} else {
-		if curDetail.NetworkMode == "bridge" {
-			if rec, rerr := reims.ReadNetworkRecord(curDetail.Directory); rerr == nil && !rec.Corrupt && !rec.Pending {
-				if mac, merr := resolveVMNetworkMAC(context.Background(), c, curDetail); merr == nil {
-					sockPath := rec.SocketPath
-					if sockPath == "" {
-						sockPath = reims.VMUnixSocketPath(curDetail.Directory, tmpDir, name, "bridge.sock")
-					}
-					if tokens, terr := reims.PacketBridgeUnixTokens(mac, sockPath); terr == nil {
-						merged := strings.TrimSpace(reims.StripPacketBridgeArgs(curDetail.ExtraArgs) + " " + strings.Join(tokens, " "))
-						if merged != curDetail.ExtraArgs {
-							if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err == nil {
-								curDetail.ExtraArgs = merged
-							}
-						}
-					}
-				}
-			}
+		if err := a.reconcileLegacyBridgeArgs(context.Background(), c, &curDetail); err != nil {
+			return err
 		}
 		a.syncGuestTools(c, name, &curDetail, a.vmDeleteEpoch(name))
 		if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
@@ -391,6 +377,56 @@ func (a *App) startVMLegacy(name string) error {
 	a.startVMMonitor(name, vmInfoFromMacOSDetail(curDetail), startAt)
 	a.wakePoll()
 	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	return nil
+}
+
+// 备用启动同样记录参数归属，停用扩展时可精确移除桥接片段。
+func (a *App) reconcileLegacyBridgeArgs(ctx context.Context, c networkControlClient, detail *reims.VMDetail) error {
+	ledger, err := plugin.LoadArgLedger(detail.Directory)
+	if err != nil {
+		return err
+	}
+	intent := plugin.StartIntent{PluginID: builtin.IDNpcapBridge, ClearKeys: []string{"bridge-network", "npcap-bridge"}}
+	if detail.NetworkMode == "bridge" {
+		record, err := reims.ReadNetworkRecord(detail.Directory)
+		if err != nil {
+			return err
+		}
+		if record.Corrupt {
+			return networkmsg.Error("record_invalid", nil)
+		}
+		if record.Pending {
+			return networkmsg.Error("packet_pending", nil)
+		}
+		mac, err := resolveVMNetworkMAC(ctx, c, *detail)
+		if err != nil {
+			return err
+		}
+		sockPath := record.SocketPath
+		if sockPath == "" {
+			sockPath = reims.VMUnixSocketPath(detail.Directory, a.tempDir(), detail.Name, "bridge.sock")
+		}
+		tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
+		if err != nil {
+			return err
+		}
+		intent.Args = []plugin.ArgFragment{{PluginID: builtin.IDNpcapBridge, Key: "bridge-network", Tokens: tokens, Builtin: true, Priority: 78}}
+	}
+	// 先剥除旧版未登记的主通道；管理网卡和用户参数保持各自归属。
+	extra := reims.StripPacketBridgeArgs(detail.ExtraArgs)
+	result := plugin.ReconcileStartIntents(extra, ledger, nil, []plugin.StartIntent{intent})
+	for _, warning := range result.Warnings {
+		a.emitVMLog(detail.Name, warning)
+	}
+	if result.ExtraArgs != detail.ExtraArgs {
+		if err := c.Set(ctx, reims.SetOpts{Name: detail.Name, ExtraArgs: &result.ExtraArgs}, io.Discard, io.Discard); err != nil {
+			return networkmsg.Error("config_save", err)
+		}
+	}
+	if err := plugin.SaveArgLedger(detail.Directory, ledger); err != nil {
+		return err
+	}
+	detail.ExtraArgs = result.ExtraArgs
 	return nil
 }
 

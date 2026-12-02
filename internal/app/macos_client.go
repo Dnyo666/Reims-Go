@@ -61,11 +61,29 @@ func enrichMacOSVMListStates(vms []driver.VMListItem) {
 	}
 }
 
+type vmNetworkLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 func (a *App) lockVMNetwork(name string) func() {
-	entry, _ := a.vmNetworkLocks.LoadOrStore(strings.ToLower(strings.TrimSpace(name)), &sync.Mutex{})
-	mu := entry.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	key := strings.ToLower(strings.TrimSpace(name))
+	a.vmNetworkLocksMu.Lock()
+	entry, _ := a.vmNetworkLocks.LoadOrStore(key, &vmNetworkLock{})
+	lock := entry.(*vmNetworkLock)
+	// 等待者先取得引用，避免当前持有者退出时把同一 VM 拆成两把锁。
+	lock.refs++
+	a.vmNetworkLocksMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		a.vmNetworkLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			a.vmNetworkLocks.Delete(key)
+		}
+		a.vmNetworkLocksMu.Unlock()
+	}
 }
 
 func (a *App) tempDir() string {
