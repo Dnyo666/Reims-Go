@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["yxc0915"],
+  "zh": "可在 Windows 独立窗口中查看和操作正在运行的 macOS 虚拟机的前台应用。",
+  "en": "View and interact with the foreground app of a running macOS VM in a separate Windows window."
+}
