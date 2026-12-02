@@ -64,7 +64,7 @@ Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 V
 
 每个公开的稳定契约项在发布时均具备宿主实现与契约测试；尚未实现的预留项在契约文件中标记为 `experimental`，清单校验予以放行但 `reims-go plugin doctor` 会给出实验性提示，正式版市场插件不得依赖实验项。主版本内只做向后兼容的可选扩展，插件在握手阶段根据宿主下发的 `features` 特性列表按需降级，未知清单字段忽略并提示。
 
-当前插件契约为 `pluginApi 1.1.0`，界面契约为 `uiApi 2.1.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `pasteCombo`、`keymap` 声明客体的粘贴组合键与键位映射。`consoleEndpoint` 属于预留项：清单校验接受它，体检会提示其为实验性，宿主也不在特性列表中宣告它。
+当前插件契约为 `pluginApi 1.2.0`，界面契约为 `uiApi 2.1.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `pasteCombo`、`keymap` 声明客体的粘贴组合键与键位映射。`consoleEndpoint` 属于预留项：清单校验接受它，体检会提示其为实验性，宿主也不在特性列表中宣告它。
 
 ## 客体驱动的 Sidecar 协议
 
