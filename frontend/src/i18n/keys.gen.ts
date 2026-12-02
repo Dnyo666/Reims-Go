@@ -254,6 +254,7 @@ export type I18nKey =
   | "failDelete"
   | "failDiscardSuspend"
   | "failDownload"
+  | "failDrop"
   | "failEject"
   | "failEnterRecovery"
   | "failExportDiagnostics"
