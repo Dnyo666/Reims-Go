@@ -73,9 +73,11 @@ func vmThumbLockForDriver(driverID, name string) *sync.Mutex {
 
 // releaseVMThumbnail waits for an in-flight capture before releasing its lock,
 // so an old request cannot install a new lock after the VM has been deleted.
-func releaseVMThumbnail(name string) {
-	key := vmKey(name)
-	mu := vmThumbLock(name)
+func releaseVMThumbnail(name string) { releaseVMThumbnailForDriver("", name) }
+
+func releaseVMThumbnailForDriver(driverID, name string) {
+	key := vmKeyForDriver(driverID, name)
+	mu := vmThumbLockForDriver(driverID, name)
 	mu.Lock()
 	thumbLocks.mu.Lock()
 	if thumbLocks.locks[key] == mu {
@@ -110,14 +112,32 @@ func (a *App) FocusVMWindowWithDriver(driverID, name string) error {
 	if err != nil {
 		return err
 	}
+	if driver.IsHosted(info.Capabilities) {
+		// A hosted VM has no window of its own: bring up its best endpoint.
+		ep, ok := driver.PrimaryHostedEndpoint(info.Endpoints)
+		if !ok {
+			return fmt.Errorf("%s has no ready endpoint to open", name)
+		}
+		return a.OpenVMEndpointWithDriver(info.DriverID, info.Name, ep.Kind, "")
+	}
 	vm, ok := a.polledVMForDriver(info.DriverID, name)
-	if !ok || vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
+	if !ok || vm.State != "running" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
-	if !host.FocusProcessWindow(uint32(*vm.PID)) {
+	rootPID := 0
+	if vm.PID != nil {
+		rootPID = *vm.PID
+	}
+	pids := a.vmProcessPIDs(info.Ref(), rootPID)
+	if len(pids) == 0 {
+		return fmt.Errorf("VM %s is not running", name)
+	}
+	if !host.FocusProcessTreeWindow(pids) {
 		return fmt.Errorf("could not locate display window for %s", name)
 	}
-	a.unfoldInstallGuide(name, *vm.PID)
+	if rootPID > 0 && driver.CanonicalDriverID(info.DriverID) == driver.BuiltinReimsMacOSDriverID {
+		a.unfoldInstallGuide(name, rootPID)
+	}
 	return nil
 }
 
@@ -138,14 +158,26 @@ func (a *App) ToggleVMFullscreenWithDriver(driverID, name string) (bool, error) 
 	if vm.State != "running" {
 		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
 	}
+	if driver.IsHosted(vm.Capabilities) {
+		// The driver owns a hosted VM's display; the host has no window to resize.
+		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, nil)
+	}
 	if graphics, _ := vm.DriverData["graphics"].(string); graphics == "vmware-svga" {
 		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_VMWARE_SVGA", "err.fullscreen_vmware_svga", vars, nil)
 	}
 	listed, ok := a.polledVMForDriver(vm.DriverID, name)
-	if !ok || listed.PID == nil || *listed.PID <= 0 {
+	if !ok {
 		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
 	}
-	fullscreen, err := host.ToggleProcessWindowFullscreen(uint32(*listed.PID))
+	rootPID := 0
+	if listed.PID != nil {
+		rootPID = *listed.PID
+	}
+	pids := a.vmProcessPIDs(vm.Ref(), rootPID)
+	if len(pids) == 0 {
+		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
+	}
+	fullscreen, err := host.ToggleProcessTreeWindowFullscreen(pids)
 	if errors.Is(err, host.ErrDisplayWindowNotFound) {
 		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, err)
 	}
@@ -168,6 +200,9 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 	vm, ok := a.polledVMForDriver(info.DriverID, name)
 	if !ok || vm.State != "running" || vm.Dir == "" {
 		return fmt.Errorf("VM %s is not running", name)
+	}
+	if !canScreendump(info.Capabilities) {
+		return fmt.Errorf("screenshots are not available for %s", name)
 	}
 	mu := vmThumbLockForDriver(driverID, name)
 	mu.Lock()
@@ -225,10 +260,17 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 	if !ok || vm.State != "running" || vm.Dir == "" {
 		return VMThumbnail{}, false
 	}
+	if !canScreendump(info.Capabilities) {
+		return VMThumbnail{}, false
+	}
 	// The user is looking at the VM window itself, not this page: skip the
 	// screendump, which runs on QEMU's main loop and writes a full-size frame
 	// (about 25 MB at 4K) to disk.
-	if vm.PID != nil && *vm.PID > 0 && host.ForegroundPID() == uint32(*vm.PID) {
+	rootPID := 0
+	if vm.PID != nil {
+		rootPID = *vm.PID
+	}
+	if host.ForegroundInPIDs(a.vmProcessPIDs(info.Ref(), rootPID)) {
 		return VMThumbnail{}, false
 	}
 	a.mu.Lock()

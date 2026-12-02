@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["icaruszezen"],
+  "zh": "客体驱动可由自带管理层运行虚拟机，并向宿主上报状态、就绪情况、所处阶段和访问入口（SSH、WSL、远程桌面、Hyper-V 连接、ADB）。宿主为驱动拉起的每台虚拟机建立独立进程树，用于退出检测、窗口控制和绑核。插件契约升级为 `pluginApi 1.1` 和 `uiApi 2.1`，并公开 `pkg/drivertest` 契约测试套件（[#74](https://github.com/Nwflower/Reims-Go/issues/74)）。",
+  "en": "Guest drivers can run VMs in their own management layer and report state, readiness, phase, and access endpoints (SSH, WSL, remote desktop, Hyper-V connect, ADB) to the host. The host gives each VM it spawns for a driver its own process tree for exit detection, window control, and CPU affinity. The plugin contracts move to `pluginApi 1.1` and `uiApi 2.1`, and the `pkg/drivertest` contract suite is public ([#74](https://github.com/Nwflower/Reims-Go/issues/74))."
+}

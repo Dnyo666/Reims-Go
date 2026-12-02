@@ -352,6 +352,82 @@ func (s *Server) SpawnVMProcess(ctx context.Context, vmName, exePath string, arg
 	return resp.PID, err
 }
 
+// VMRef identifies a VM by its owning driver and name. Two drivers may own VMs
+// with the same name, so a Sidecar with several drivers always sends the ref.
+type VMRef struct {
+	DriverID string `json:"driver_id"`
+	Name     string `json:"name"`
+}
+
+// GuestOSInfo describes the guest operating system (family is one of
+// "macos", "linux", "windows", "android").
+type GuestOSInfo struct {
+	Family  string `json:"family,omitempty"`
+	Distro  string `json:"distro,omitempty"`
+	Version string `json:"version,omitempty"`
+	Arch    string `json:"arch,omitempty"`
+}
+
+// VMEndpoint is one way to reach a guest. Kind is one of "ssh", "wsl", "rdp",
+// "vmconnect" and "adb"; the host runs a fixed command per kind.
+type VMEndpoint struct {
+	Kind   string `json:"kind"`
+	Host   string `json:"host,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	User   string `json:"user,omitempty"`
+	Distro string `json:"distro,omitempty"`
+	VM     string `json:"vm,omitempty"`
+	Serial string `json:"serial,omitempty"`
+	Ready  bool   `json:"ready"`
+}
+
+// VMStateReport is the payload of `host/vm.reportState`.
+type VMStateReport struct {
+	Ref       VMRef        `json:"ref"`
+	State     string       `json:"state"`
+	Ready     *bool        `json:"ready,omitempty"`
+	Phase     string       `json:"phase,omitempty"`
+	Endpoints []VMEndpoint `json:"endpoints,omitempty"`
+	GuestOS   *GuestOSInfo `json:"guest_os,omitempty"`
+}
+
+// SpawnVMProcessWithRef spawns a VM process owned by ref. The host puts the
+// process and every child it starts into one per-VM job, so monitoring,
+// affinity and window lookup cover the whole tree.
+func (s *Server) SpawnVMProcessWithRef(ctx context.Context, ref VMRef, exePath string, args []string, workDir string, env []string) (int, error) {
+	var resp struct {
+		PID int `json:"pid"`
+	}
+	err := s.CallHost(ctx, "host/vm.spawn", map[string]any{
+		"ref":      ref,
+		"vm_name":  ref.Name,
+		"exe_path": exePath,
+		"args":     args,
+		"work_dir": workDir,
+		"env":      env,
+	}, &resp)
+	return resp.PID, err
+}
+
+// StopVMProcessByRef terminates every process of ref's VM job.
+func (s *Server) StopVMProcessByRef(ctx context.Context, ref VMRef) error {
+	return s.CallHost(ctx, "host/vm.stop", map[string]any{"ref": ref}, nil)
+}
+
+// IsVMProcessRunningByRef reports whether ref's VM job still has a process.
+func (s *Server) IsVMProcessRunningByRef(ctx context.Context, ref VMRef) (bool, error) {
+	var resp struct {
+		Running bool `json:"running"`
+	}
+	err := s.CallHost(ctx, "host/vm.isRunning", map[string]any{"ref": ref}, &resp)
+	return resp.Running, err
+}
+
+// ReportVMState pushes the state of a VM the driver owns to the host.
+func (s *Server) ReportVMState(ctx context.Context, report VMStateReport) error {
+	return s.CallHost(ctx, "host/vm.reportState", report, nil)
+}
+
 // StopVMProcess requests Reims-Go to terminate a host-managed VM process.
 func (s *Server) StopVMProcess(ctx context.Context, pid int) error {
 	return s.CallHost(ctx, "host/vm.stop", map[string]any{"pid": pid}, nil)

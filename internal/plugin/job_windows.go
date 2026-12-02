@@ -3,6 +3,7 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sync"
@@ -30,6 +31,20 @@ func configureDetachedVMProcess(cmd *exec.Cmd) {
 		HideWindow:    true,
 		CreationFlags: createNoWindow | createNewProcessGroup | createBreakawayFromJob,
 	}
+}
+
+// configureNestedVMProcess is the fallback when the host's own job forbids
+// breakaway: the VM starts inside that job and moves into its per-VM job.
+func configureNestedVMProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow | createNewProcessGroup,
+	}
+}
+
+// isBreakawayDenied reports a failed CREATE_BREAKAWAY_FROM_JOB start.
+func isBreakawayDenied(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
 
 type sidecarJob struct {

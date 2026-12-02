@@ -14,6 +14,7 @@ import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Si
 import { VMAction, VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB, recommendedResolution } from './lib/format'
+import { isMacOSDriver, liveVMInfo, splitEndpoints, vmFeatures } from './lib/endpoints'
 import { LogLine, appendLog } from './lib/logs'
 import { macOSMajor } from './macos/macosRelease'
 import { currentTask, finishedTaskTTL, isActiveInstallerTask, pruneFinishedTasks, upsertTask } from './lib/tasks'
@@ -21,7 +22,7 @@ import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFo
 import { hasVisibleDialog } from './lib/dialogState'
 import { latestVMStatsWithDriver, refreshSubscribedVMStats, refreshVMStatsWithDriver } from './lib/vmStats'
 import { vmRefKey } from './lib/vmRef'
-import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail } from './types'
+import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, VMInfo, VMListItem } from './types'
 import { Button, Tip, TooltipProvider } from './ui/controls'
 import { ConfirmDialog, Modal } from './ui/dialog'
 import { Toaster, useToasts } from './ui/toast'
@@ -86,6 +87,8 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id)
   }, [stateReady])
   const [detail, setDetail] = useState<VMDetail | null>(null)
+  // GetVMInfo for the selected non-macOS VM; macOS VMs use `detail` (GetVMDetail).
+  const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
   const [detailRevision, setDetailRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
   const [wizardDraft, setWizardDraft] = useState<WizardDraft | null>(null)
@@ -282,41 +285,74 @@ export const App: React.FC = () => {
     ? vms.find((v) => vmRefKey(v) === selected) ?? vms.find((v) => v.name === selected)
     : undefined
 
+  const selectedIsMacOS = !!selectedVM && isMacOSDriver(selectedVM.driver_id)
+  const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
   useEffect(() => {
-    if (!selectedVM) { setDetail(null); return }
+    if (!selectedVM || !selectedIsMacOS) { setDetail(null); return }
     api.GetVMDetail(selectedVM.name).then(setDetail).catch(() => setDetail(null))
-  }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, state?.transitions[selectedVM ? vmRefKey(selectedVM) : ''], detailRevision])
+  }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision])
 
-  // Display names (the VM's note, .reims-go-note): shown in place of the VM's
-  // name in the sidebar and page title; the name itself stays the identifier.
+  useEffect(() => {
+    if (!selectedVM || selectedIsMacOS) { setVMInfoLoaded(null); return }
+    let live = true
+    api.GetVMInfo(selectedVM.driver_id ?? '', selectedVM.name)
+      .then((info) => { if (live) setVMInfoLoaded(info) })
+      .catch((e) => {
+        console.warn('[app] GetVMInfo failed:', selectedVM.name, e)
+        if (live) setVMInfoLoaded(null)
+      })
+    return () => { live = false }
+  }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision])
+  // The polled list entry is fresher than the loaded detail for state, readiness and endpoints.
+  const vmInfo = selectedVM && !selectedIsMacOS ? liveVMInfo(selectedVM, vmInfoLoaded) : null
+  const selectedFeatures = vmFeatures(selectedVM)
+  const canSuspendVM = (vm: VMListItem | undefined) => {
+    const f = vmFeatures(vm)
+    return f.macos ? canSuspend : f.suspend
+  }
+  const findVM = (ref: string | null | undefined) =>
+    ref ? vms.find((v) => vmRefKey(v) === ref) ?? vms.find((v) => v.name === ref) : undefined
+  const vmsRef = useRef(vms)
+  vmsRef.current = vms
+
+  // Display names (the VM's note, .reims-go-note), keyed by VM reference: the
+  // sidebar and page title show them in place of the VM's name, which stays the
+  // identifier. Same-name VMs of different drivers keep separate notes.
   const [displayNames, setDisplayNames] = useState<Record<string, string>>({})
-  const vmNamesKey = vms.map((v) => v.name).join('|')
+  const vmRefsKey = vms.map((v) => vmRefKey(v)).join('|')
   useEffect(() => {
     let live = true
     for (const vm of vms) {
-      api.GetVMNote(vm.name)
-        .then((n) => { if (live) setDisplayNames((m) => ({ ...m, [vm.name]: (n ?? '').trim() })) })
-        .catch((e) => console.warn('[app] GetVMNote failed:', vm.name, e))
+      const key = vmRefKey(vm)
+      api.GetVMNoteWithDriver(vm.driver_id ?? '', vm.name)
+        .then((n) => { if (live) setDisplayNames((m) => ({ ...m, [key]: (n ?? '').trim() })) })
+        .catch((e) => console.warn('[app] GetVMNoteWithDriver failed:', key, e))
     }
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vmNamesKey])
+  }, [vmRefsKey])
 
-  // Each VM's macOS major version for its icon: the release recorded at
+  // Each macOS VM's major version for its icon: the release recorded at
   // creation (.reims-go-macos), else a guess from its name or display name.
+  // Other drivers' VMs have no macOS release and are never asked.
   const [releases, setReleases] = useState<Record<string, string>>({})
   useEffect(() => {
     let live = true
     for (const vm of vms) {
+      if (!isMacOSDriver(vm.driver_id)) continue
+      const key = vmRefKey(vm)
       api.GetVMMacOS(vm.name)
-        .then((r) => { if (live) setReleases((m) => ({ ...m, [vm.name]: (r ?? '').trim() })) })
-        .catch((e) => console.warn('[app] GetVMMacOS failed:', vm.name, e))
+        .then((r) => { if (live) setReleases((m) => ({ ...m, [key]: (r ?? '').trim() })) })
+        .catch((e) => console.warn('[app] GetVMMacOS failed:', key, e))
     }
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vmNamesKey])
+  }, [vmRefsKey])
   const macosMajors: Record<string, number | null> = {}
-  for (const vm of vms) macosMajors[vm.name] = macOSMajor(releases[vm.name], vm.name, displayNames[vm.name])
+  for (const vm of vms) {
+    const key = vmRefKey(vm)
+    macosMajors[key] = isMacOSDriver(vm.driver_id) ? macOSMajor(releases[key], vm.name, displayNames[key]) : null
+  }
 
   // Live VM stats are polled by lib/vmStats.ts and read where they are shown
   // (VMPage), so a 3-second tick no longer re-renders the whole App.
@@ -570,7 +606,10 @@ export const App: React.FC = () => {
       {
         toggleSidebar,
         openSettings: () => setSelected(SETTINGS_ID),
-        focusVMWindow: (vmName) => { void api.FocusVMWindow(vmName).catch((e) => console.warn('[theme] FocusVMWindow failed:', vmName, e)) },
+        focusVMWindow: (vmName) => {
+          const vm = vmsRef.current.find((v) => vmRefKey(v) === vmName) ?? vmsRef.current.find((v) => v.name === vmName)
+          void api.FocusVMWindowWithDriver(vm?.driver_id ?? '', vm?.name ?? vmName).catch((e) => console.warn('[theme] FocusVMWindowWithDriver failed:', vmName, e))
+        },
       },
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -590,7 +629,8 @@ export const App: React.FC = () => {
   const loadVMLog = async (serial: boolean, name = selectedVM?.name) => {
     if (!name) return
     try {
-      const logDriverID = vms.find((v) => v.name === name)?.driver_id ?? ''
+      const logVM = name === selectedVM?.name ? selectedVM : vms.find((v) => v.name === name)
+      const logDriverID = logVM?.driver_id ?? ''
       const text = await api.ReadVMLogsWithDriver(logDriverID, name, serial)
       if (serial) setSerialLog(text)
       else setQemuLog(text)
@@ -620,8 +660,10 @@ export const App: React.FC = () => {
     if (ack.status === 'failed') fail(tr('failDrop'), ack.error || '')
   }
 
-  const activeVMBusy = (name: string): VMAction | undefined => {
-    const ops = busyOpsRef.current.get(name)
+  // Busy state is keyed by VM reference (driver and name), so same-name VMs of
+  // different drivers never block each other.
+  const activeVMBusy = (key: string): VMAction | undefined => {
+    const ops = busyOpsRef.current.get(key)
     if (!ops || ops.size === 0) return undefined
     let latest: VMAction | undefined
     for (const act of ops.values()) latest = act
@@ -677,8 +719,8 @@ export const App: React.FC = () => {
 
   // Paste as keystrokes: the backend refuses text a US keyboard can't type
   // (ErrNotTypeable in type_flow.go), which gets a message of its own.
-  const typeInto = async (name: string, fn: () => Promise<number>) => {
-    const token = beginVMBusy(name, 'type')
+  const typeInto = async (busyKey: string, fn: () => Promise<number>) => {
+    const token = beginVMBusy(busyKey, 'type')
     if (token === null) return
     try {
       const n = await fn()
@@ -690,11 +732,11 @@ export const App: React.FC = () => {
         fail(tr('failType'), e)
       }
     } finally {
-      endVMBusy(name, token)
+      endVMBusy(busyKey, token)
     }
   }
 
-  const attachInstaller = async (name: string, running: boolean) => {
+  const attachInstaller = async (busyKey: string, name: string, running: boolean) => {
     try {
       const cached = (await api.ListInstallers()) ?? []
       const hasCached = cached.some(
@@ -708,7 +750,7 @@ export const App: React.FC = () => {
           return
         }
       }
-      const token = beginVMBusy(name, 'attachInstaller')
+      const token = beginVMBusy(busyKey, 'attachInstaller')
       if (token === null) return
       try {
         const fileName = await api.AttachInstaller(name, picked)
@@ -718,19 +760,44 @@ export const App: React.FC = () => {
         })
         await refresh()
       } finally {
-        endVMBusy(name, token)
+        endVMBusy(busyKey, token)
       }
     } catch (e) {
       fail(tr('failAttachInstaller'), e)
     }
   }
 
-  const onVMActionFor = (name: string, action: VMAction, isRunning: boolean) => {
-    const actionVM = vms.find((v) => vmRefKey(v) === name) ?? vms.find((v) => v.name === name)
+  // Hosted VMs have no window: the primary action is their best ready endpoint.
+  const openEndpoint = (vm: VMListItem, kind: string) => {
+    api.OpenVMEndpointWithDriver(vm.driver_id ?? '', vm.name, kind, '').catch((e) => fail(tr('failEndpointOpen'), e))
+  }
+  const openPrimaryEndpoint = (vm: VMListItem) => {
+    const { primary } = splitEndpoints(vm.endpoints)
+    if (primary) openEndpoint(vm, primary.kind)
+  }
+
+  // Actions that only the macOS driver implements (name-based or macOS guest features).
+  const MACOS_ONLY_ACTIONS: readonly VMAction[] = [
+    'finishInstall', 'enterRecovery', 'attachInstaller', 'attachGuestTools', 'detachGuestTools',
+    'openSharedFolder', 'upgradeNVMe', 'openFolder',
+  ]
+
+  const onVMActionFor = (ref: string, action: VMAction, isRunning: boolean) => {
+    const actionVM = findVM(ref)
     const actionDriverID = actionVM?.driver_id ?? ''
-    name = actionVM?.name ?? name
-    if (!canSuspend && (action === 'suspend' || action === 'resume')) return
-    const activeBusy = activeVMBusy(name)
+    const key = actionVM ? vmRefKey(actionVM) : ref
+    const name = actionVM?.name ?? ref
+    const features = vmFeatures(actionVM)
+    if (!canSuspendVM(actionVM) && (action === 'suspend' || action === 'resume')) return
+    if (!features.macos && MACOS_ONLY_ACTIONS.includes(action)) return
+    if (action === 'fullscreen' && !features.fullscreen) return
+    if (action === 'screenshot' && !features.screenshot) return
+    if ((action === 'type' || action === 'sendText') && !features.sendText) return
+    if (action === 'focus' && !features.window) {
+      if (actionVM) openPrimaryEndpoint(actionVM)
+      return
+    }
+    const activeBusy = activeVMBusy(key)
     if (
       activeBusy
       && action !== 'openFolder'
@@ -740,39 +807,40 @@ export const App: React.FC = () => {
       return
     }
     switch (action) {
-      case 'start': return runVMAction(name, action, () => api.StartVMWithDriver(actionDriverID, name))
-      case 'suspend': return runVMAction(name, action, () => api.SuspendVMWithDriver(actionDriverID, name), tr('toastSuspended', { name }))
-      case 'resume': return runVMAction(name, action, () => api.ResumeVMWithDriver(actionDriverID, name), tr('toastResumed', { name }))
-      case 'discardSuspend': return setDiscardSuspendTarget(actionVM ? vmRefKey(actionVM) : name)
+      case 'start': return runVMAction(key, action, () => api.StartVMWithDriver(actionDriverID, name))
+      case 'suspend': return runVMAction(key, action, () => api.SuspendVMWithDriver(actionDriverID, name), tr('toastSuspended', { name }))
+      case 'resume': return runVMAction(key, action, () => api.ResumeVMWithDriver(actionDriverID, name), tr('toastResumed', { name }))
+      case 'discardSuspend': return setDiscardSuspendTarget(key)
       case 'focus': return api.FocusVMWindowWithDriver(actionDriverID, name).catch((e) => fail(tr('failFocus'), e))
       case 'fullscreen':
-        return runVMAction(name, action, async () => {
+        return runVMAction(key, action, async () => {
           const isFullscreen = await api.ToggleVMFullscreenWithDriver(actionDriverID, name)
           refreshVMStatsWithDriver(actionDriverID, name, { window_fullscreen: isFullscreen })
         })
-      case 'screenshot': return runVMAction(name, action, () => api.CopyVMScreenshotWithDriver(actionDriverID, name), tr('toastScreenshotCopied'))
-      case 'stop': return runVMAction(name, action, () => api.StopVMWithDriver(actionDriverID, name, false), tr('toastStopped', { name }))
-      case 'forceStop': return runVMAction(name, action, () => api.StopVMWithDriver(actionDriverID, name, true), tr('toastStopped', { name }))
-      case 'restart': return runVMAction(name, action, () => api.RestartVMWithDriver(actionDriverID, name))
-      case 'eject': return runVMAction(name, action, () => api.EjectInstallerWithDriver(actionDriverID, name), tr('toastEjected'))
-      case 'finishInstall': return runVMAction(name, action, () => api.FinishInstall(name), tr(isRunning ? 'toastExitRecoveryNextStart' : 'toastInstallFinished'))
-      case 'enterRecovery': return runVMAction(name, action, () => api.EnterRecovery(name), tr(isRunning ? 'toastEnterRecoveryNextStart' : 'toastEnterRecovery'))
-      case 'attachInstaller': return attachInstaller(name, isRunning)
-      case 'attachGuestTools': return runVMAction(name, action, () => api.AttachGuestTools(name), tr(isRunning ? 'toastGuestToolsAttachedNextStart' : 'toastGuestToolsAttached'))
-      case 'detachGuestTools': return runVMAction(name, action, () => api.DetachGuestTools(name), tr(isRunning ? 'toastGuestToolsDetachedNextStart' : 'toastGuestToolsDetached'))
+      case 'screenshot': return runVMAction(key, action, () => api.CopyVMScreenshotWithDriver(actionDriverID, name), tr('toastScreenshotCopied'))
+      case 'stop': return runVMAction(key, action, () => api.StopVMWithDriver(actionDriverID, name, false), tr('toastStopped', { name }))
+      case 'forceStop': return runVMAction(key, action, () => api.StopVMWithDriver(actionDriverID, name, true), tr('toastStopped', { name }))
+      case 'restart': return runVMAction(key, action, () => api.RestartVMWithDriver(actionDriverID, name))
+      case 'eject': return runVMAction(key, action, () => api.EjectInstallerWithDriver(actionDriverID, name), tr('toastEjected'))
+      case 'finishInstall': return runVMAction(key, action, () => api.FinishInstall(name), tr(isRunning ? 'toastExitRecoveryNextStart' : 'toastInstallFinished'))
+      case 'enterRecovery': return runVMAction(key, action, () => api.EnterRecovery(name), tr(isRunning ? 'toastEnterRecoveryNextStart' : 'toastEnterRecovery'))
+      case 'attachInstaller': return attachInstaller(key, name, isRunning)
+      case 'attachGuestTools': return runVMAction(key, action, () => api.AttachGuestTools(name), tr(isRunning ? 'toastGuestToolsAttachedNextStart' : 'toastGuestToolsAttached'))
+      case 'detachGuestTools': return runVMAction(key, action, () => api.DetachGuestTools(name), tr(isRunning ? 'toastGuestToolsDetachedNextStart' : 'toastGuestToolsDetached'))
       case 'openSharedFolder':
         return api.OpenSharedFolder(name).catch((e) => fail(tr('failOpenFolder'), e))
       case 'upgradeNVMe':
-        return runVMAction(name, action, () => api.UpgradeDiskToNVMe(name), tr(isRunning ? 'toastNVMeNextStart' : 'toastNVMeReady'))
+        return runVMAction(key, action, () => api.UpgradeDiskToNVMe(name), tr(isRunning ? 'toastNVMeNextStart' : 'toastNVMeReady'))
       case 'exportDiagnostics':
-        return runVMAction(name, action, async () => { await api.ExportDiagnosticsWithDriver(actionDriverID, name) }, tr('toastDiagExported'))
+        return runVMAction(key, action, async () => { await api.ExportDiagnosticsWithDriver(actionDriverID, name) }, tr('toastDiagExported'))
       case 'cloneVM':
+        if (!features.clone) return
         return setCloneSource({ name, driverID: actionDriverID })
-      case 'type': return typeInto(name, () => api.TypeClipboard(name))
-      case 'sendText': return setSendTextTarget(name)
+      case 'type': return typeInto(key, () => api.TypeClipboardWithDriver(actionDriverID, name))
+      case 'sendText': return setSendTextTarget(key)
       case 'openFolder':
         return api.OpenVMFolder(name).catch((e) => fail(tr('failOpenFolder'), e))
-      case 'delete': return setDeleteTarget(actionVM ? vmRefKey(actionVM) : name)
+      case 'delete': return setDeleteTarget(key)
     }
   }
 
@@ -786,6 +854,8 @@ export const App: React.FC = () => {
     const st = state?.transitions[vm ? vmRefKey(vm) : name] ?? vm?.state ?? 'stopped'
     if (action === 'settings') {
       if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
+      // The settings dialog edits a macOS VM's detail; other drivers' VMs have none.
+      if (vm && !isMacOSDriver(vm.driver_id)) return
       setSelected(name)
       api.GetVMDetail(vm?.name ?? name).then((d) => { setDetail(d); setShowSettings(true) }).catch((e) => fail(tr('failGeneric'), e))
       return
@@ -794,11 +864,13 @@ export const App: React.FC = () => {
   }
 
   // The state's own main action (Start, Resume while suspended, or Show Window while running), shared by
-  // Ctrl+Enter and a double-click in the sidebar.
+  // Ctrl+Enter and a double-click in the sidebar. A running hosted VM has no window; its action is its
+  // best ready endpoint, and nothing when none is ready.
   const primaryAction = (name: string) => {
-    const vm = vms.find((v) => vmRefKey(v) === name) ?? vms.find((v) => v.name === name)
-    if (!vm || activeVMBusy(vm.name)) return
+    const vm = findVM(name)
+    if (!vm) return
     const key = vmRefKey(vm)
+    if (activeVMBusy(key)) return
     const st = state?.transitions[key] ?? vm.state
     if (st === 'stopped') onVMActionFor(key, 'start', false)
     else if (st === 'suspended') onVMActionFor(key, 'resume', false)
@@ -808,19 +880,21 @@ export const App: React.FC = () => {
   const confirmDelete = (keepFiles: boolean) => {
     const target = deleteTarget
     setDeleteTarget(null)
-    const targetVM = vms.find((v) => vmRefKey(v) === target) ?? vms.find((v) => v.name === target)
+    const targetVM = findVM(target)
     const name = targetVM?.name ?? target
     const driverID = targetVM?.driver_id ?? ''
-    if (name) runVMAction(name, 'delete', () => api.DeleteVMWithDriver(driverID, name, keepFiles), tr('toastDeleted', { name }))
+    const key = targetVM ? vmRefKey(targetVM) : (name ?? '')
+    if (name) runVMAction(key, 'delete', () => api.DeleteVMWithDriver(driverID, name, keepFiles), tr('toastDeleted', { name }))
   }
 
   const confirmDiscardSuspend = () => {
     const target = discardSuspendTarget
     setDiscardSuspendTarget(null)
-    const targetVM = vms.find((v) => vmRefKey(v) === target) ?? vms.find((v) => v.name === target)
+    const targetVM = findVM(target)
     const name = targetVM?.name ?? target
     const driverID = targetVM?.driver_id ?? ''
-    if (name) runVMAction(name, 'discardSuspend', () => api.DiscardSuspendWithDriver(driverID, name), tr('toastDiscardSuspend', { name }))
+    const key = targetVM ? vmRefKey(targetVM) : (name ?? '')
+    if (name) runVMAction(key, 'discardSuspend', () => api.DiscardSuspendWithDriver(driverID, name), tr('toastDiscardSuspend', { name }))
   }
 
   const confirmOnlineRecovery = () => {
@@ -836,7 +910,7 @@ export const App: React.FC = () => {
     const src = cloneSource
     setCloneSource(null)
     if (!src) return
-    runVMAction(src.name, 'cloneVM', async () => {
+    runVMAction(vmRefKey({ name: src.name, driver_id: src.driverID }), 'cloneVM', async () => {
       await api.CloneVMCoWWithDriver(src.driverID, src.name, cloneName)
       setSelected(vmRefKey({ name: cloneName, driver_id: src.driverID }))
     }, tr('toastCloned', { name: cloneName }))
@@ -1066,14 +1140,15 @@ export const App: React.FC = () => {
                 name: selectedVM.name,
                 driver_id: selectedVM.driver_id,
                 state: effectiveState,
-                busy: Object.prototype.hasOwnProperty.call(busy, selectedVM.name),
+                busy: Object.prototype.hasOwnProperty.call(busy, vmRefKey(selectedVM)),
                 graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
-                canSuspend,
+                canSuspend: canSuspendVM(selectedVM),
+                features: selectedFeatures,
               } : null}
               onNewVM={openWizard}
               onVMAction={onVMAction}
               onVMSettings={() => { if (detail && effectiveState !== 'suspended') setShowSettings(true) }}
-              onVMDelete={() => { if (selectedVM) setDeleteTarget(selectedVM.name) }}
+              onVMDelete={() => { if (selectedVM) setDeleteTarget(vmRefKey(selectedVM)) }}
               onNavigate={setSelected}
               onOpenURL={(url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) }}
               appVersion={state.app_version}
@@ -1223,24 +1298,25 @@ export const App: React.FC = () => {
                   locale={locale}
                   name={selectedVM.name}
                   driverID={selectedVM.driver_id ?? ''}
-                  displayName={displayNames[selectedVM.name] ?? ''}
-                  onDisplayNameSaved={(n) => setDisplayNames((m) => ({ ...m, [selectedVM.name]: n }))}
-                  macosMajor={macosMajors[selectedVM.name] ?? null}
+                  displayName={displayNames[vmRefKey(selectedVM)] ?? ''}
+                  onDisplayNameSaved={(n) => setDisplayNames((m) => ({ ...m, [vmRefKey(selectedVM)]: n }))}
+                  macosMajor={macosMajors[vmRefKey(selectedVM)] ?? null}
                   state={effectiveState}
-                  canSuspend={canSuspend}
-                  guideActive={state.active_guides?.includes(selectedVM.name) ?? false}
+                  canSuspend={canSuspendVM(selectedVM)}
+                  guideActive={selectedIsMacOS && (state.active_guides?.includes(selectedVM.name) ?? false)}
                   installGuideEnabled={!!state.install_guide_enabled}
                   detail={detail}
+                  vmInfo={vmInfo}
                   host={state.host}
                   pending={pending}
-                  busyAction={Object.prototype.hasOwnProperty.call(busy, selectedVM.name) ? busy[selectedVM.name] : undefined}
+                  busyAction={Object.prototype.hasOwnProperty.call(busy, vmRefKey(selectedVM)) ? busy[vmRefKey(selectedVM)] : undefined}
                   onAction={onVMAction}
                   onSettings={() => setShowSettings(true)}
                   onOpenAffinity={() => setAffinityTarget({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
-                  onDelete={() => setDeleteTarget(selectedVM.name)}
+                  onDelete={() => setDeleteTarget(vmRefKey(selectedVM))}
                   onViewLogs={() => { openLogs('serial'); loadSerial() }}
                   onCopy={copy}
-                  onTypeText={(text) => typeInto(selectedVM.name, () => api.TypeText(selectedVM.name, text))}
+                  onTypeText={(text) => typeInto(vmRefKey(selectedVM), () => api.TypeTextWithDriver(selectedVM.driver_id ?? '', selectedVM.name, text))}
                   onToggleBorderless={(enabled) => {
                     api.ToggleBorderless(selectedVM.name, enabled)
                       .then(() => {
@@ -1434,15 +1510,15 @@ export const App: React.FC = () => {
         )}
 
         {deleteTarget && (
-          <DeleteDialog locale={locale} name={deleteTarget} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} />
+          <DeleteDialog locale={locale} name={findVM(deleteTarget)?.name ?? deleteTarget} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} />
         )}
 
         {discardSuspendTarget && (() => {
-          const targetVM = vms.find((v) => vmRefKey(v) === discardSuspendTarget) ?? vms.find((v) => v.name === discardSuspendTarget)
+          const targetVM = findVM(discardSuspendTarget)
           const targetName = targetVM?.name ?? discardSuspendTarget
           return (
             <ConfirmDialog
-              title={tr('discardSuspendTitle', { name: displayNames[targetName] || targetName })}
+              title={tr('discardSuspendTitle', { name: displayNames[targetVM ? vmRefKey(targetVM) : targetName] || targetName })}
               description={tr('discardSuspendDesc')}
               cancelLabel={tr('cancel')}
               confirmLabel={tr('discardSuspendConfirm')}
@@ -1471,19 +1547,23 @@ export const App: React.FC = () => {
           />
         )}
 
-        {sendTextTarget && (
-          <SendTextDialog
-            locale={locale}
-            vmName={sendTextTarget}
-            guestToolsConnected={Boolean(latestVMStatsWithDriver(selectedVM?.driver_id ?? '', sendTextTarget)?.guest_tools_connected ?? detail?.guest_tools_connected)}
-            onCancel={() => setSendTextTarget(null)}
-            onConfirm={(text) => {
-              const target = sendTextTarget
-              setSendTextTarget(null)
-              typeInto(target, () => api.TypeText(target, text))
-            }}
-          />
-        )}
+        {sendTextTarget && (() => {
+          const sendVM = findVM(sendTextTarget)
+          const sendName = sendVM?.name ?? sendTextTarget
+          return (
+            <SendTextDialog
+              locale={locale}
+              vmName={sendName}
+              guestToolsConnected={Boolean(latestVMStatsWithDriver(sendVM?.driver_id ?? '', sendName)?.guest_tools_connected ?? (selectedIsMacOS ? detail?.guest_tools_connected : false))}
+              onCancel={() => setSendTextTarget(null)}
+              onConfirm={(text) => {
+                const target = sendTextTarget
+                setSendTextTarget(null)
+                typeInto(sendVM ? vmRefKey(sendVM) : target, () => api.TypeTextWithDriver(sendVM?.driver_id ?? '', sendName, text))
+              }}
+            />
+          )
+        })()}
 
         <div className="rg-layer rg-layer-overlay" data-rg-layer="layer.overlay" aria-hidden="true" />
       </div>

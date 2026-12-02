@@ -913,7 +913,9 @@ export namespace driver {
 	    create_schema?: plugin.SettingsSchema;
 	    settings_schema?: plugin.SettingsSchema;
 	    builtin?: boolean;
-
+	    console_endpoint?: string;
+	    paste_combo?: string;
+	    keymap?: string;
 	    static createFrom(source: any = {}) {
 	        return new DriverSummary(source);
 	    }
@@ -928,6 +930,9 @@ export namespace driver {
 	        this.create_schema = this.convertValues(source["create_schema"], plugin.SettingsSchema);
 	        this.settings_schema = this.convertValues(source["settings_schema"], plugin.SettingsSchema);
 	        this.builtin = source["builtin"];
+	        this.console_endpoint = source["console_endpoint"];
+	        this.paste_combo = source["paste_combo"];
+	        this.keymap = source["keymap"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -948,6 +953,50 @@ export namespace driver {
 		    return a;
 		}
 	}
+	export class GuestOSInfo {
+	    family?: string;
+	    distro?: string;
+	    version?: string;
+	    arch?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GuestOSInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.family = source["family"];
+	        this.distro = source["distro"];
+	        this.version = source["version"];
+	        this.arch = source["arch"];
+	    }
+	}
+	export class VMEndpoint {
+	    kind: string;
+	    host?: string;
+	    port?: number;
+	    user?: string;
+	    distro?: string;
+	    vm?: string;
+	    serial?: string;
+	    ready: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMEndpoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.distro = source["distro"];
+	        this.vm = source["vm"];
+	        this.serial = source["serial"];
+	        this.ready = source["ready"];
+	    }
+	}
 	export class VMInfo {
 	    name: string;
 	    driver_id: string;
@@ -964,7 +1013,10 @@ export namespace driver {
 	    capabilities?: string[];
 	    driver_data?: Record<string, any>;
 	    driver_unavailable?: boolean;
-
+	    guest_os?: GuestOSInfo;
+	    phase?: string;
+	    ready?: boolean;
+	    endpoints?: VMEndpoint[];
 	    static createFrom(source: any = {}) {
 	        return new VMInfo(source);
 	    }
@@ -986,7 +1038,29 @@ export namespace driver {
 	        this.capabilities = source["capabilities"];
 	        this.driver_data = source["driver_data"];
 	        this.driver_unavailable = source["driver_unavailable"];
+	        this.guest_os = this.convertValues(source["guest_os"], GuestOSInfo);
+	        this.phase = source["phase"];
+	        this.ready = source["ready"];
+	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class VMListItem {
 	    name: string;
@@ -994,7 +1068,11 @@ export namespace driver {
 	    dir: string;
 	    pid?: number;
 	    state: string;
-
+	    capabilities?: string[];
+	    guest_os?: GuestOSInfo;
+	    phase?: string;
+	    ready?: boolean;
+	    endpoints?: VMEndpoint[];
 	    static createFrom(source: any = {}) {
 	        return new VMListItem(source);
 	    }
@@ -1006,7 +1084,30 @@ export namespace driver {
 	        this.dir = source["dir"];
 	        this.pid = source["pid"];
 	        this.state = source["state"];
+	        this.capabilities = source["capabilities"];
+	        this.guest_os = this.convertValues(source["guest_os"], GuestOSInfo);
+	        this.phase = source["phase"];
+	        this.ready = source["ready"];
+	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

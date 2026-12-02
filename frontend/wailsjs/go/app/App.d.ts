@@ -144,6 +144,7 @@ export function GetVMDisplayWithDriver(arg1:string,arg2:string):Promise<app.VMDi
 
 export function GetVMDriveShareSettings(arg1:string):Promise<app.DriveShareSettings>;
 
+export function GetVMEndpointCommandWithDriver(arg1:string,arg2:string,arg3:string):Promise<string>;
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
 export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
@@ -155,6 +156,7 @@ export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<ap
 export function GetVMNetworkSettings(arg1:string):Promise<app.VMNetworkSettings>;
 
 export function GetVMNote(arg1:string):Promise<string>;
+export function GetVMNoteWithDriver(arg1:string,arg2:string):Promise<string>;
 
 export function GetVMPluginSettings(arg1:string):Promise<Record<string, Record<string, any>>>;
 
@@ -226,6 +228,7 @@ export function OpenSharedFolder(arg1:string):Promise<void>;
 
 export function OpenURL(arg1:string):Promise<void>;
 
+export function OpenVMEndpointWithDriver(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
 export function OpenVMFolder(arg1:string):Promise<void>;
 
 export function OpenVSCodeSSH(arg1:string,arg2:string):Promise<void>;
@@ -323,6 +326,7 @@ export function SetVMDriveShareSettings(arg1:string,arg2:boolean,arg3:Array<stri
 export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
 
 export function SetVMNote(arg1:string,arg2:string):Promise<void>;
+export function SetVMNoteWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetVMSSHUser(arg1:string,arg2:string):Promise<void>;
 
@@ -362,7 +366,11 @@ export function ToggleVMFullscreenWithDriver(arg1:string,arg2:string):Promise<bo
 
 export function TypeClipboard(arg1:string):Promise<number>;
 
+export function TypeClipboardWithDriver(arg1:string,arg2:string):Promise<number>;
+
 export function TypeText(arg1:string,arg2:string):Promise<number>;
+
+export function TypeTextWithDriver(arg1:string,arg2:string,arg3:string):Promise<number>;
 
 export function UpgradeDiskToNVMe(arg1:string):Promise<void>;
 
