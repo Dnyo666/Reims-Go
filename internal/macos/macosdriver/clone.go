@@ -53,16 +53,13 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 		return err
 	}
 	defer release()
-	if vmRunning(ctx, c, sourceName, src) {
-		return fmt.Errorf("stop %s before cloning it", sourceName)
-	}
 	if reims.HasSuspendState(src.Directory) {
 		return i18n.NewCodedError(c.Locale, "E_VM_CLONE_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": sourceName}, nil)
 	}
 	if src.HasInstaller {
 		return fmt.Errorf("exit recovery mode before cloning %s", sourceName)
 	}
-	srcDisk := resolveVMDiskPath(src)
+	srcDisk := src.DiskPath()
 	if srcDisk == "" {
 		return fmt.Errorf("VM %s has no disk path", sourceName)
 	}
@@ -75,16 +72,22 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 			return fmt.Errorf("invalid clone name %q: %s", cloneName, issue.Message)
 		}
 	}
-	if existing, err := c.List(ctx); err == nil {
-		for _, vm := range existing {
-			if strings.EqualFold(vm.Name, cloneName) {
-				return fmt.Errorf("VM name %q is already taken", cloneName)
-			}
-		}
+	overlayPath, err := c.NewCoWImagePath(cloneName)
+	if err != nil {
+		return err
 	}
-	overlayPath := filepath.Join(cfg.ImagesDir(), fmt.Sprintf("cow-%s.qcow2", cloneName))
-	if _, err := os.Stat(overlayPath); err == nil {
+	releaseDisks, err := c.LockCoWDisks(ctx, srcDisk, overlayPath)
+	if err != nil {
+		return err
+	}
+	defer releaseDisks()
+	if err := c.CheckCoWCloneSource(ctx, sourceName, srcDisk, cloneName); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(overlayPath); err == nil {
 		return fmt.Errorf("clone overlay already exists: %s", overlayPath)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	env := rt.BuildChildEnv(&cfg, active)
 	_, _ = fmt.Fprintf(stdout, "Creating CoW overlay for %s backed by %s...\n", cloneName, filepath.Base(srcDisk))
@@ -93,8 +96,7 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	}
 	audio, network, logs, capture := src.Audio, src.Network, src.Logs, src.Capture
 	createOpts := reims.CreateOpts{Name: cloneName, SourceMode: "disk", Disk: overlayPath, DiskMode: "in-place", DiskController: src.DiskController, CPUs: src.CPUs, Memory: src.Memory, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Capture: &capture, Audio: &audio, Network: &network, Logs: &logs, Start: false}
-	if err := c.Create(ctx, createOpts, stdout, stderr); err != nil {
-		_ = os.Remove(overlayPath)
+	if err := c.RegisterCoWClone(ctx, createOpts, stdout, stderr); err != nil {
 		return err
 	}
 	if postSet, ok := reims.PostCreateSetOpts(createOpts); ok {
