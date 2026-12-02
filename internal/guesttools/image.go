@@ -143,6 +143,8 @@ rm -f "$INJECT_LOCK" 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+FILE_SYNC_PID=""
+FILE_SYNC_DONE="$TMP_DIR/file-sync.done"
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + guestTimezoneAgent + guestTimezoneConfig + `
@@ -152,13 +154,20 @@ cleanup() {
         apply_hidutil_carrier disable
         report_status 1
     fi
+    if [ -n "${FILE_SYNC_PID:-}" ]; then
+        if [ ! -f "$FILE_SYNC_DONE" ]; then
+            pkill -P "$FILE_SYNC_PID" 2>/dev/null || true
+            kill "$FILE_SYNC_PID" 2>/dev/null || true
+        fi
+        wait "$FILE_SYNC_PID" 2>/dev/null || true
+    fi
     if [ -n "$CAFFEINATE_PID" ]; then
         kill "$CAFFEINATE_PID" 2>/dev/null || true
     fi
     if [ -n "$TEXT_INPUT_PID" ]; then
         kill "$TEXT_INPUT_PID" 2>/dev/null || true
     fi
-    rm -f "$INJECT_LOCK" 2>/dev/null || true
+    rm -f "$INJECT_LOCK" ${FILE_SYNC_DONE:+"$FILE_SYNC_DONE"} ${TMP_DIR:+"$TMP_DIR/sync-download.part"} 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -482,10 +491,10 @@ apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
     [ -n "$cfg_json" ] || return 0
+    sync_keymap_carrier "$cfg_json"
     sync_drive_mounts "$cfg_json"
     folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
     sync_folder_mounts "${folders_count:-0}"
-    sync_keymap_carrier "$cfg_json"
     sync_timezone "$cfg_json"
     if printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
         clip_enabled="0"
@@ -748,10 +757,36 @@ text_input_loop() {
     done
 }
 
+reap_file_sync() {
+    [ -n "$FILE_SYNC_PID" ] || return 0
+    # A completed child can still answer kill -0 until it is reaped.
+    if [ ! -f "$FILE_SYNC_DONE" ] && kill -0 "$FILE_SYNC_PID" 2>/dev/null; then
+        case "$(ps -o stat= -p "$FILE_SYNC_PID" 2>/dev/null || true)" in
+            *Z*) ;;
+            *) return 0 ;;
+        esac
+    fi
+    wait "$FILE_SYNC_PID" 2>/dev/null || true
+    FILE_SYNC_PID=""
+    rm -f "$FILE_SYNC_DONE" 2>/dev/null || true
+}
+
+run_file_sync_async() {
+    [ -z "$FILE_SYNC_PID" ] || return 0
+    rm -f "$FILE_SYNC_DONE" || return
+    (
+        trap 'rm -f "$TMP_DIR/sync-download.part" 2>/dev/null || true; : > "$FILE_SYNC_DONE"' EXIT
+        trap - INT TERM
+        sync_files
+    ) &
+    FILE_SYNC_PID=$!
+}
+
 text_input_loop &
 TEXT_INPUT_PID=$!
 
 while :; do
+    reap_file_sync
     if [ $((tick % 5)) -eq 0 ]; then
         load_conf
         ensure_webdav_mount
@@ -764,7 +799,7 @@ while :; do
         sleep 3
     fi
     if [ "$mount_mode" != "webdav" ] && [ $((tick % 2)) -eq 0 ]; then
-        sync_files
+        run_file_sync_async
     fi
     tick=$((tick + 1))
 done
