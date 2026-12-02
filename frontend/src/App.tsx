@@ -52,6 +52,7 @@ const failKey: Record<VMAction, I18nKey> = {
   focus: 'failFocus',
   fullscreen: 'failFullscreen',
   screenshot: 'failScreenshot',
+  appWindow: 'failOpenAppWindow',
   stop: 'failStop',
   forceStop: 'failStop',
   restart: 'failRestart',
@@ -751,6 +752,7 @@ export const App: React.FC = () => {
           refreshVMStatsWithDriver(actionDriverID, name, { window_fullscreen: isFullscreen })
         })
       case 'screenshot': return runVMAction(name, action, () => api.CopyVMScreenshotWithDriver(actionDriverID, name), tr('toastScreenshotCopied'))
+      case 'appWindow': return runVMAction(name, action, () => api.OpenAppWindow(actionDriverID, name))
       case 'stop': return runVMAction(name, action, () => api.StopVMWithDriver(actionDriverID, name, false), tr('toastStopped', { name }))
       case 'forceStop': return runVMAction(name, action, () => api.StopVMWithDriver(actionDriverID, name, true), tr('toastStopped', { name }))
       case 'restart': return runVMAction(name, action, () => api.RestartVMWithDriver(actionDriverID, name))

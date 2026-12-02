@@ -214,6 +214,8 @@ export function ListSnapshots(arg1:string):Promise<Array<driver.DiskSnapshot>>;
 
 export function ListSnapshotsWithDriver(arg1:string,arg2:string):Promise<Array<driver.DiskSnapshot>>;
 
+export function OpenAppWindow(arg1:string,arg2:string):Promise<void>;
+
 export function OpenProcessorScheduling():Promise<void>;
 
 export function OpenQQGroup():Promise<void>;

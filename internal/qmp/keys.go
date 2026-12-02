@@ -2,6 +2,7 @@ package qmp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -106,6 +107,14 @@ func sendKeys(q Executor, down bool, keys ...string) error {
 		events = append(events, keyEvent(k, down))
 	}
 	return q.Execute("input-send-event", map[string]any{"events": events})
+}
+
+// SendKey sends one QKeyCode transition. Callers pair a press with a release.
+func SendKey(q Executor, key string, down bool) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	return sendKeys(q, down, key)
 }
 
 // TypeStrokes presses and releases each key in turn, holding it for hold and

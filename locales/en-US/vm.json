@@ -10,6 +10,8 @@
   "failFullscreen": "Couldn’t toggle full screen",
   "showInstallGuide": "Show install guide",
   "copyScreenshot": "Copy screenshot",
+  "openAppWindow": "Open app in separate window",
+  "failOpenAppWindow": "Could not open the app window",
   "toastScreenshotCopied": "VM screenshot copied",
   "failFocus": "Could not focus VM window",
   "failScreenshot": "Screenshot failed",

@@ -68,6 +68,7 @@ export type VMAction =
   | 'focus'
   | 'fullscreen'
   | 'screenshot'
+  | 'appWindow'
   | 'eject'
   | 'finishInstall'
   | 'enterRecovery'
@@ -592,6 +593,11 @@ export const VMPage: React.FC<Props> = ({
               <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('screenshot')}>
                 <HostIcon name="screenshot"><Camera size={14} /></HostIcon> {tr('copyScreenshot')}
               </Menu.Item>
+              {isMacOSDriver && !installing && (
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('appWindow')}>
+                  {tr('openAppWindow')}
+                </Menu.Item>
+              )}
               <Menu.Separator className="menu-sep" />
             </>
           )}

@@ -274,6 +274,8 @@ type registeredVM struct {
 	sleepActive          bool
 	agentVersion         int
 	lastSeen             time.Time
+	windowReportGen      uint64
+	windowReport         windowReport
 
 	dropShares     *dropShareStore
 	dropDAVHandler *webdav.Handler
@@ -308,6 +310,7 @@ type Server struct {
 	folderAccessMu   sync.RWMutex
 	folderGeneration uint64
 	registrationGen  uint64
+	nextWindowGen    uint64
 	dynamicRoutes    map[string]http.HandlerFunc
 	clipboardActive  bool
 	globalClipPolicy ClipboardPolicy
@@ -392,6 +395,7 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/ping", s.handlePing)
 	mux.HandleFunc("/v1/config", s.handleConfig)
+	mux.HandleFunc(activeWindowPath, s.handleActiveWindow)
 	mux.HandleFunc("/v1/folders", s.handleFolders)
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/dns-query", s.handleDNSQuery)
@@ -502,6 +506,10 @@ func (s *Server) Close(ctx context.Context) error {
 	relays := s.management
 	s.management = nil
 	s.clearAllClipFilesLocked()
+	for _, vm := range s.vms {
+		vm.windowReportGen = 0
+		vm.windowReport = windowReport{}
+	}
 	s.mu.Unlock()
 	s.cleanupClipFiles()
 	for _, relay := range relays {
@@ -575,6 +583,8 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	} else if cur.token != cfg.Token {
 		cur.dropShares.revokeClipboard()
 		s.clearVMClipFilesLocked(key)
+		cur.windowReportGen = 0
+		cur.windowReport = windowReport{}
 	}
 	folders := make(map[string]ResolvedSharedFolder, len(cfg.ResolvedFolders))
 	for _, folder := range cfg.ResolvedFolders {
@@ -957,6 +967,7 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 				sleepActive:          vm.sleepActive,
 				agentVersion:         vm.agentVersion,
 				lastSeen:             vm.lastSeen,
+				windowReportGen:      vm.windowReportGen,
 			}
 			return &cp
 		}
@@ -1023,6 +1034,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"vm":                       vm.name,
 		"keymap_carrier_enabled":   vm.keymapCarrierEnabled,
+		"window_report_generation": vm.windowReportGen,
 		"prevent_sleep":            vm.preventSleep,
 		"webdav_drop_path":         "/dav-drop/" + vm.name + "/",
 		"host_dns_enabled":         vm.hostDNSEnabled,

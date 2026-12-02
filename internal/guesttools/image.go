@@ -31,6 +31,9 @@ var guestDropResolveJS string
 //go:embed drop_agent.sh
 var guestDropAgent string
 
+//go:embed active_window_reporter.js
+var guestWindowReporter []byte
+
 //go:embed dns-proxy.pl
 var guestDNSProxy []byte
 
@@ -112,6 +115,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 		{"dns-proxy.pl", guestDNSProxy},
 		{"Apply-Host-DNS.command", guestApplyHostDNS},
 		{"Disable-Host-DNS.command", guestDisableHostDNS},
+		{"active-window-reporter.js", guestWindowReporter},
 	} {
 		// The Windows checkout may have CRLF line endings.
 		data := bytes.ReplaceAll(script.data, []byte("\r\n"), []byte("\n"))
@@ -164,6 +168,8 @@ CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
 DROP_EVENTS_PID=""
 CLIPBOARD_PID=""
+WINDOW_REPORTER_PID=""
+window_report_generation=""
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + guestTimezoneAgent + guestTimezoneConfig + `
@@ -185,6 +191,7 @@ cleanup() {
     if [ -n "$CLIPBOARD_PID" ]; then
         kill "$CLIPBOARD_PID" 2>/dev/null || true
     fi
+    stop_window_reporter
     rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -489,9 +496,39 @@ EOF
     fi
 }
 
+stop_window_reporter() {
+    if [ -n "${WINDOW_REPORTER_PID:-}" ]; then
+        kill "$WINDOW_REPORTER_PID" 2>/dev/null || true
+        wait "$WINDOW_REPORTER_PID" 2>/dev/null || true
+    fi
+    WINDOW_REPORTER_PID=""
+    window_report_generation=""
+}
+
+sync_window_reporter() {
+    requested_generation=$(printf '%s\n' "$1" | sed -n 's/.*"window_report_generation"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    case "$requested_generation" in
+        ''|0)
+            stop_window_reporter
+            return
+            ;;
+    esac
+    if [ "$requested_generation" = "${window_report_generation:-}" ] &&
+        [ -n "${WINDOW_REPORTER_PID:-}" ] && kill -0 "$WINDOW_REPORTER_PID" 2>/dev/null; then
+        return
+    fi
+    stop_window_reporter
+    [ -f "$APP_DIR/active-window-reporter.js" ] || return 0
+    REIMS_HOST_URL="$REIMS_HOST_URL" REIMS_TOKEN="$REIMS_TOKEN" /usr/bin/osascript -l JavaScript \
+        "$APP_DIR/active-window-reporter.js" "$requested_generation" >/dev/null 2>&1 &
+    WINDOW_REPORTER_PID=$!
+    window_report_generation="$requested_generation"
+}
+
 apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
+    sync_window_reporter "$cfg_json"
     [ -n "$cfg_json" ] || return 0
     if printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
         clip_enabled="0"
@@ -1385,6 +1422,9 @@ cp "$SRC/guest-tools.sh" "$APP_DIR/guest-tools.sh"
 if [ -f "$SRC/drop-resolve.js" ]; then
     cp "$SRC/drop-resolve.js" "$APP_DIR/drop-resolve.js"
     chmod 755 "$APP_DIR/drop-resolve.js"
+fi
+if [ -f "$SRC/active-window-reporter.js" ]; then
+    cp "$SRC/active-window-reporter.js" "$APP_DIR/active-window-reporter.js"
 fi
 chmod 600 "$APP_DIR/config"
 chmod 755 "$APP_DIR/guest-tools.sh"
