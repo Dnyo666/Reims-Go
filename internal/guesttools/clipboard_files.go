@@ -86,6 +86,10 @@ func (s *Server) SetClipStagingDir(dir string) {
 	}
 	s.mu.Lock()
 	old := s.clipStagingDir
+	if old == clean {
+		s.mu.Unlock()
+		return
+	}
 	s.clipStagingDir = clean
 	s.clipGuestBatches = make(map[string][]clipGuestBatch)
 	s.mu.Unlock()

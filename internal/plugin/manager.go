@@ -908,6 +908,16 @@ func (m *Manager) stateNotLoadedErr() error {
 
 // --- Settings store (app-scoped & vm-scoped, hiding x-secret on readback) ---
 
+func settingAllowsBothScopes(schema *SettingsSchema, key string) bool {
+	if schema == nil {
+		return false
+	}
+	if prop, ok := schema.Properties[key]; ok && prop.Scope != "" {
+		return prop.Scope == "both"
+	}
+	return schema.Scope == "both"
+}
+
 func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[string]any {
 	var schema *SettingsSchema
 	if info, ok := m.registry.Info(pluginID); ok {
@@ -926,10 +936,16 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 	}
 	if m.state != nil {
 		if rec := m.state.Plugins[pluginID]; rec != nil {
-			for k, v := range rec.AppSettings {
-				out[k] = v
-			}
-			if vmName != "" {
+			if vmName == "" {
+				for k, v := range rec.AppSettings {
+					out[k] = v
+				}
+			} else {
+				for k, v := range rec.AppSettings {
+					if settingAllowsBothScopes(schema, k) {
+						out[k] = v
+					}
+				}
 				if vmMap := rec.VMSettings[vmName]; vmMap != nil {
 					for k, v := range vmMap {
 						out[k] = v

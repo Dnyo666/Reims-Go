@@ -1,7 +1,13 @@
 package app
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +77,101 @@ func TestGuestToolsBridgeFollowsPluginSwitch(t *testing.T) {
 	}
 	if a.guestToolsEnabled() {
 		t.Fatal("plugin switched back off: Guest Tools still reported as available")
+	}
+}
+
+type stubFileClip struct {
+	files []string
+	seq   uint32
+}
+
+func (c *stubFileClip) ReadText() (string, error)   { return "", nil }
+func (c *stubFileClip) WriteText(string) error      { c.seq++; return nil }
+func (c *stubFileClip) WritePNG([]byte) error       { c.seq++; return nil }
+func (c *stubFileClip) SequenceNumber() uint32      { return c.seq }
+func (c *stubFileClip) WriteFiles(p []string) error { c.files = p; c.seq++; return nil }
+func (c *stubFileClip) Read() (guesttools.ClipPayload, error) {
+	if len(c.files) > 0 {
+		return guesttools.ClipPayload{Kind: guesttools.ClipFiles, Files: c.files}, nil
+	}
+	return guesttools.ClipPayload{}, nil
+}
+
+// Completing first-run setup without restarting must bind the clipboard file
+// staging directory on the existing Server so guest-to-host file uploads do not
+// fail with 503.
+func TestGuestToolsServerConfiguresClipStagingAfterSetup(t *testing.T) {
+	suggestedDir := t.TempDir()
+	chosenDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataRoot = suggestedDir
+	clip := &stubFileClip{seq: 1}
+	srv := guesttools.NewServer(clip)
+	a := &App{cfg: cfg, needsSetup: true, guestTools: srv}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Close(ctx)
+	}()
+
+	_, port, _, err := a.startGuestToolsServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := "tok-setup-transition-000000000000000"
+	srv.RegisterVM(guesttools.VMConfig{VMName: "mac", Token: tok})
+
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	content := []byte("after-setup")
+	if err := tw.WriteHeader(&tar.Header{Name: "doc.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write(content)
+	_ = tw.Close()
+
+	postTar := func() int {
+		req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/v1/clipboard", port), bytes.NewReader(tarBuf.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/x-tar")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := postTar(); code != http.StatusServiceUnavailable {
+		t.Fatalf("before setup completion: got %d, want 503", code)
+	}
+	if entries := dirEntries(t, suggestedDir); len(entries) != 0 {
+		t.Fatalf("suggested folder written before setup: %v", entries)
+	}
+
+	// Simulate finishing first-run setup onto chosenDir without restarting.
+	a.mu.Lock()
+	a.cfg.DataRoot = chosenDir
+	a.needsSetup = false
+	a.root.ReadOnly = false
+	a.mu.Unlock()
+	if _, _, _, err := a.startGuestToolsServer(); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := postTar(); code != http.StatusOK {
+		t.Fatalf("after setup completion without restart: got %d, want 200", code)
+	}
+	if len(clip.files) != 1 {
+		t.Fatalf("expected 1 unpacked clipboard file, got %v", clip.files)
+	}
+	if got, err := os.ReadFile(clip.files[0]); err != nil || string(got) != "after-setup" {
+		t.Fatalf("unpacked file content = %q, err=%v", got, err)
+	}
+	if !strings.HasPrefix(clip.files[0], filepath.Join(chosenDir, "tmp", "clip-files")) {
+		t.Fatalf("unpacked file path %q outside chosen DataRoot", clip.files[0])
 	}
 }
