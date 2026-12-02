@@ -519,6 +519,9 @@ func parseLocaleMessagesJSON(raw []byte) (map[string]string, error) {
 }
 
 func currentPlatformTag() string {
+	if override := strings.TrimSpace(os.Getenv("REIMS_GO_PLATFORM")); override != "" {
+		return strings.ToLower(strings.ReplaceAll(override, "/", "-"))
+	}
 	arch := runtime.GOARCH
 	if arch == "amd64" {
 		arch = "x64"
@@ -692,6 +695,12 @@ func matchesCurrentPlatform(platforms []string) bool {
 	}
 	curTag := currentPlatformTag()
 	curPair := runtime.GOOS + "/" + runtime.GOARCH
+	if override := strings.TrimSpace(os.Getenv("REIMS_GO_PLATFORM")); override != "" {
+		curPair = strings.ToLower(strings.ReplaceAll(override, "-", "/"))
+		if curPair == "windows/x64" {
+			curPair = "windows/amd64"
+		}
+	}
 	for _, p := range platforms {
 		p = strings.TrimSpace(p)
 		if p == "*" || strings.EqualFold(p, "any") || strings.EqualFold(p, curTag) || strings.EqualFold(p, curPair) {
