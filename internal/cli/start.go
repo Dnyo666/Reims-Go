@@ -26,8 +26,7 @@ const startHandoffTimeout = 5 * time.Minute
 // Tools and the Win10 cold-reboot watcher too; both need a process that stays
 // up after this command exits.
 //
-// viaWindow is false when --data-root points elsewhere than the window's
-// data root could; the VM then starts here, without those two.
+// 显式传入管理器当前数据目录仍交给管理器；其他目录的桥接禁止直接启动。
 func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
 	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
@@ -41,6 +40,9 @@ func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name s
 	}
 	if viaWindow && windowHandoffWorks {
 		return startInWindow(ctx, cfg, vm.DriverID, vm.Name)
+	}
+	if err := requireDirectNetwork(vm); err != nil {
+		return err
 	}
 	_, err = svc.Start(ctx, vm.Ref(), os.Stdout, os.Stderr)
 	return err
@@ -79,7 +81,9 @@ func deleteVM(ctx context.Context, cfg *config.Config, driverID, name string, ke
 
 func resizeVM(ctx context.Context, cfg *config.Config, driverID, name, newSize string) (driver.DiskResizeResult, error) {
 	mgr, router, err := openCLIPluginManager(cfg, false)
-	if err != nil { return driver.DiskResizeResult{}, err }
+	if err != nil {
+		return driver.DiskResizeResult{}, err
+	}
 	defer mgr.Close()
 	svc := lifecycle.New(mgr.Registry(), router, nil)
 	return svc.ResizeDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, newSize, os.Stdout, os.Stderr)
@@ -87,7 +91,9 @@ func resizeVM(ctx context.Context, cfg *config.Config, driverID, name, newSize s
 
 func compactVM(ctx context.Context, cfg *config.Config, driverID, name string) (driver.DiskCompactResult, error) {
 	mgr, router, err := openCLIPluginManager(cfg, false)
-	if err != nil { return driver.DiskCompactResult{}, err }
+	if err != nil {
+		return driver.DiskCompactResult{}, err
+	}
 	defer mgr.Close()
 	svc := lifecycle.New(mgr.Registry(), router, nil)
 	return svc.CompactDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, os.Stdout, os.Stderr)
@@ -104,19 +110,36 @@ func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, forc
 }
 
 func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	return runInWindow(ctx, cfg, driverID, name, false)
+}
+
+func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume bool) error {
+	prefix := "cli.start."
+	if resume {
+		prefix = "cli.resume."
+	}
+	// 使用管理器的规范目录，避免同目录的大小写或 Junction 别名使结果路径被拒绝。
+	if desktop, err := config.Load(""); err == nil && sameDataRoot(cfg.DataRoot, desktop.DataRoot) {
+		copy := *cfg
+		copy.DataRoot = desktop.DataRoot
+		cfg = &copy
+	}
 	if err := os.MkdirAll(cfg.TempDir(), 0o755); err != nil {
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
 	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result}
+	if resume {
+		w.StartVM, w.ResumeVM = "", name
+	}
 	if hwnd := findWindow(); hwnd != 0 {
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, "cli.start.handing_to_window", i18n.Vars{"name": name}))
+		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"handing_to_window", i18n.Vars{"name": name}))
 		if err := sendToWindow(hwnd, w.Args(), 0); err != nil {
 			return err
 		}
 	} else {
 		w.Background = true
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, "cli.start.spawning_tray", i18n.Vars{"name": name}))
+		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"spawning_tray", i18n.Vars{"name": name}))
 		if err := spawnWindow(w.Args()); err != nil {
 			return err
 		}
@@ -127,9 +150,9 @@ func startInWindow(ctx context.Context, cfg *config.Config, driverID, name strin
 	res, err := waitStartResult(ctx, result, startHandoffTimeout)
 	switch {
 	case errors.Is(err, context.Canceled):
-		return fmt.Errorf("%s", i18n.M(cfg.Locale, "cli.start.canceled", i18n.Vars{"name": name}))
+		return fmt.Errorf("%s", i18n.M(cfg.Locale, prefix+"canceled", i18n.Vars{"name": name}))
 	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("%s", i18n.M(cfg.Locale, "cli.start.timeout", i18n.Vars{"name": name, "timeout": startHandoffTimeout}))
+		return fmt.Errorf("%s", i18n.M(cfg.Locale, prefix+"timeout", i18n.Vars{"name": name, "timeout": startHandoffTimeout}))
 	case err != nil:
 		return err
 	}
@@ -138,7 +161,7 @@ func startInWindow(ctx context.Context, cfg *config.Config, driverID, name strin
 	}
 	// Guest Tools only connects once macOS is up and its agent runs, so say
 	// what this process can know: who now looks after the VM.
-	fmt.Println(i18n.M(cfg.Locale, "cli.start.managed_ok", i18n.Vars{"name": name}))
+	fmt.Println(i18n.M(cfg.Locale, prefix+"managed_ok", i18n.Vars{"name": name}))
 	return nil
 }
 

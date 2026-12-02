@@ -85,7 +85,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		{"local_formats", []string{
 			"empty_text_and_png_fallback", "unreadable_clipboard", "non_text_clipboard", "empty_text_clipboard",
 		}},
-		{"locking", []string{"stale_lock", "lock_during_get", "live_lock", "dead_lock"}},
+		{"locking", []string{"stale_lock", "lock_during_get", "drop_during_get", "live_lock", "dead_lock"}},
 		{"static_count", []string{"static_tiff", "static_png", "host_image_while_static"}},
 		{"changing_count", []string{"new_local_png", "change_during_read", "change_during_get"}},
 		{"count_after_write", []string{"change_after_write", "injection_restores_png"}},
@@ -141,6 +141,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 const clipboardShellFixture = `
 TMP_DIR=.
 INJECT_LOCK=./injecting
+DROP_INJECT_LOCK=./drop-injecting
 CLIP_LOCK=./clip.lock
 cur_pid=$$
 REIMS_HOST_URL=http://stub
@@ -340,6 +341,9 @@ curl() {
             bump_clipboard_count
         elif [ "$flags" = inject_during_get ]; then
             date +%s > "$INJECT_LOCK"
+            printf injected > local_value
+        elif [ "$flags" = drop_during_get ]; then
+            : > "$DROP_INJECT_LOCK"
             printf injected > local_value
         fi
         case "$flags:$url" in
@@ -744,11 +748,12 @@ case "$1" in
         expect "$(methods)" GET,POST
         expect "$last_local_hash/$last_server_hash/$last_server_seq/$(read_file host_value)" C/C/9/C
         ;;
-    lock_during_get)
+    lock_during_get|drop_during_get)
         last_server_hash=A
         last_server_seq=7
         last_local_hash=A
         flags=inject_during_get
+        if [ "$1" = drop_during_get ]; then flags=drop_during_get; fi
         sync_clipboard
         expect "$last_local_hash/$last_server_hash/$last_server_seq/$(read_file local_value)" A/A/7/injected
         expect "$(methods)" GET
@@ -823,6 +828,7 @@ case "$1" in
         ;;
     clipboard_worker)
         text_input_loop() { :; }
+        drop_events_loop() { :; }
         load_conf() { :; }
         sync_clipboard() { printf 'clip\n' >> calls; exit; }
         apply_host_config() { :; }

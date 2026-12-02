@@ -69,6 +69,8 @@ export type SuspendInfo = reims.SuspendInfo
 export type VMDetail = reims.VMDetail
 export type SMBIOSIdentity = opencore.SMBIOSIdentity
 export type VMStats = app.VMStats
+export type VMNetworkSettings = Model<app.VMNetworkSettings>
+export type VMNetworkPlan = Model<app.VMNetworkPlan>
 export type DriveShareSettings = Model<app.DriveShareSettings>
 export type SharedFolderInfo = Model<app.SharedFolderInfo>
 export type SharedFolderSettings = Model<app.SharedFolderSettings>
@@ -93,6 +95,8 @@ export type StorageBreakdown = Model<app.StorageBreakdown>
 export type SetOpts = reims.SetOpts
 
 export type CreateOpts = Model<reims.CreateOpts> & {
+	 network_mode?: 'off' | 'nat' | 'bridge'
+	 uplink_guid?: string
   source_mode?: 'offline' | 'apple' | 'installer' | 'disk'
   disk_mode?: 'copy' | 'in-place'
   disk_controller?: 'nvme' | 'ahci' | 'virtio'
@@ -185,9 +189,11 @@ export type VMKeymapGuestModifier = 'default' | 'lcmd' | 'rcmd' | 'lopt' | 'ropt
 export interface VMKeymapUpdate {
   preset: VMKeymapPreset
   bindings: Partial<Record<VMKeymapHostModifier, VMKeymapGuestModifier>>
+  capture_host_shortcuts?: boolean
 }
 
 export interface VMKeymapStatus extends VMKeymapUpdate {
+  capture_host_shortcuts: boolean
   needs_guest_tools: boolean
   guest_connected: boolean
   guest_agent_version?: number

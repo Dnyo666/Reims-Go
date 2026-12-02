@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -185,6 +186,8 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // produce duplicate QEMU device IDs on upgrade.
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripPacketBridgeArgs(s)
+	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
@@ -203,6 +206,7 @@ func (a *App) startVMLegacy(name string) error {
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	tmpDir := a.cfg.TempDir()
+	locale := a.cfg.Locale
 	a.mu.Unlock()
 	rep := host.Inspect(root)
 	if err := prep.CheckWHPX(rep); err != nil {
@@ -210,6 +214,13 @@ func (a *App) startVMLegacy(name string) error {
 		return err
 	}
 	curDetail, _ := c.Show(context.Background(), name)
+	releaseNet, err := a.prepareManagedVMNetwork(context.Background(), name, false)
+	if err != nil {
+		return err
+	}
+	if releaseNet != nil {
+		defer releaseNet()
+	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
 		a.emitVMLog(name, "Start refused: "+err.Error())
 		return err
@@ -253,7 +264,9 @@ func (a *App) startVMLegacy(name string) error {
 		// Strip pre-ledger or out-of-band managed fragments so upgrading existing
 		// VMs never duplicates QEMU device IDs.
 		baseExtraArgs := stripLegacyManagedExtraArgs(curDetail.ExtraArgs)
-		reconciled := plugin.ReconcileStartIntents(baseExtraArgs, ledger, mgr.Registry().ActivePluginIDs(), intents)
+		nested := plugin.StartIntent{PluginID: builtin.IDDriverReimsMacOS}
+		macosdriver.AppendNestedVirtIntent(&nested, locale, curDetail.Directory, plugin.UserExtraArgs(baseExtraArgs, ledger), rep)
+		reconciled := plugin.ReconcileStartIntentsForDriver(baseExtraArgs, ledger, mgr.Registry().ActivePluginIDs(), nested.PluginID, append(intents, nested))
 		reconciled.Changed = strings.TrimSpace(curDetail.ExtraArgs) != reconciled.ExtraArgs
 		for _, warn := range reconciled.Warnings {
 			a.emitVMLog(name, "[plugin] "+warn)
@@ -279,11 +292,17 @@ func (a *App) startVMLegacy(name string) error {
 			}
 		}
 	} else {
+		if err := a.reconcileLegacyBridgeArgs(context.Background(), c, &curDetail); err != nil {
+			return err
+		}
 		a.syncGuestTools(c, name, &curDetail, a.vmDeleteEpoch(name))
 		if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
 			if env := a.inputBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name)); len(env) > 0 {
 				c.Env = append(c.Env, env...)
 			}
+		}
+		if prep.Runtime.Manifest.HasCapability("window-file-drop") {
+			c.Env = append(c.Env, a.dropBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name))...)
 		}
 		prep.Prepare(context.Background(), name, rep, &curDetail)
 		if rep.NeedsColdRebootWorkaround {
@@ -297,6 +316,25 @@ func (a *App) startVMLegacy(name string) error {
 				qmpAddr = "unix:" + sockPath
 				curDetail.ExtraArgs = merged
 			}
+		}
+		ledger, err := plugin.LoadArgLedger(curDetail.Directory)
+		if err != nil {
+			return err
+		}
+		nested := plugin.StartIntent{PluginID: builtin.IDDriverReimsMacOS}
+		macosdriver.AppendNestedVirtIntent(&nested, locale, curDetail.Directory, plugin.UserExtraArgs(curDetail.ExtraArgs, ledger), rep)
+		reconciled := plugin.ReconcileStartIntentsForDriver(curDetail.ExtraArgs, ledger, nil, nested.PluginID, []plugin.StartIntent{nested})
+		for _, warning := range reconciled.Warnings {
+			a.emitVMLog(name, warning)
+		}
+		if reconciled.Changed {
+			if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
+				return err
+			}
+			if err := plugin.SaveArgLedger(curDetail.Directory, ledger); err != nil {
+				return err
+			}
+			curDetail.ExtraArgs = reconciled.ExtraArgs
 		}
 	}
 
@@ -345,6 +383,56 @@ func (a *App) startVMLegacy(name string) error {
 	return nil
 }
 
+// 备用启动同样记录参数归属，停用扩展时可精确移除桥接片段。
+func (a *App) reconcileLegacyBridgeArgs(ctx context.Context, c networkControlClient, detail *reims.VMDetail) error {
+	ledger, err := plugin.LoadArgLedger(detail.Directory)
+	if err != nil {
+		return err
+	}
+	intent := plugin.StartIntent{PluginID: builtin.IDNpcapBridge, ClearKeys: []string{"bridge-network", "npcap-bridge"}}
+	if detail.NetworkMode == "bridge" {
+		record, err := reims.ReadNetworkRecord(detail.Directory)
+		if err != nil {
+			return err
+		}
+		if record.Corrupt {
+			return networkmsg.Error("record_invalid", nil)
+		}
+		if record.Pending {
+			return networkmsg.Error("packet_pending", nil)
+		}
+		mac, err := resolveVMNetworkMAC(ctx, c, *detail)
+		if err != nil {
+			return err
+		}
+		sockPath := record.SocketPath
+		if sockPath == "" {
+			sockPath = reims.VMUnixSocketPath(detail.Directory, a.tempDir(), detail.Name, "bridge.sock")
+		}
+		tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
+		if err != nil {
+			return err
+		}
+		intent.Args = []plugin.ArgFragment{{PluginID: builtin.IDNpcapBridge, Key: "bridge-network", Tokens: tokens, Builtin: true, Priority: 78}}
+	}
+	// 先剥除旧版未登记的主通道；管理网卡和用户参数保持各自归属。
+	extra := reims.StripPacketBridgeArgs(detail.ExtraArgs)
+	result := plugin.ReconcileStartIntents(extra, ledger, nil, []plugin.StartIntent{intent})
+	for _, warning := range result.Warnings {
+		a.emitVMLog(detail.Name, warning)
+	}
+	if result.ExtraArgs != detail.ExtraArgs {
+		if err := c.Set(ctx, reims.SetOpts{Name: detail.Name, ExtraArgs: &result.ExtraArgs}, io.Discard, io.Discard); err != nil {
+			return networkmsg.Error("config_save", err)
+		}
+	}
+	if err := plugin.SaveArgLedger(detail.Directory, ledger); err != nil {
+		return err
+	}
+	detail.ExtraArgs = result.ExtraArgs
+	return nil
+}
+
 func (a *App) stopVMLegacy(name string, force bool) error {
 	return a.stopVMLegacyCtx(context.Background(), name, force)
 }
@@ -382,6 +470,7 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 		a.emitVMLog(name, "Stop error: "+err.Error())
 		return err
 	}
+	a.stopPacketBridge(name)
 	a.mu.Lock()
 	delete(a.pendingChanges, vmKey(name))
 	a.mu.Unlock()

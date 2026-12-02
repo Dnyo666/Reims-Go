@@ -95,7 +95,7 @@ func run(args []string) (i18n.Locale, error) {
 	case "runtime":
 		return loc, cmdRuntime(cfg, loc, rest[1:])
 	case "vm":
-		return loc, cmdVM(cfg, loc, rest[1:], *dataRootFlag == "")
+		return loc, cmdVM(cfg, loc, rest[1:], canHandoffDataRoot(cfg.DataRoot))
 	case "installer":
 		return loc, cmdInstaller(cfg, loc, rest[1:])
 	case "plugin":
@@ -292,6 +292,9 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		}
 		inst, err := rt.InstallFromArchive(cfg, args[1])
 		if err != nil {
+			if errors.Is(err, rt.ErrRuntimeInUse) {
+				return i18n.NewCodedError(loc, "E_RUNTIME_IN_USE", "runtime.install_in_use", nil, err)
+			}
 			return err
 		}
 		cfg.ActiveRuntime = inst.Commit
@@ -462,6 +465,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
 		audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
 		guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
+		nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -487,6 +491,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		if *guestLang != "" {
 			changes["guest_lang"] = *guestLang
 		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "nested-virt" {
+				changes["nested_virt"] = *nestedVirt
+			}
+		})
 		return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
 	case "start":
 		fs := flag.NewFlagSet("vm start", flag.ContinueOnError)
@@ -527,7 +536,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: reims-go vm resume [--driver <id>] <name>")
 		}
-		return resumeVM(ctx, cfg, *driverID, fs.Arg(0))
+		return resumeVM(ctx, cfg, *driverID, fs.Arg(0), viaWindow)
 	case "discard-suspend":
 		fs := flag.NewFlagSet("vm discard-suspend", flag.ContinueOnError)
 		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")

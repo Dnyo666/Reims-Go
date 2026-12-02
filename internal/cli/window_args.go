@@ -14,6 +14,7 @@ const (
 	flagSafeMode    = "--safe-mode"
 	flagStartVM     = "--start-vm="
 	flagStartDriver = "--start-driver="
+	flagResumeVM    = "--resume-vm="
 	flagStartResult = "--start-result="
 	flagCloseVM     = "--close-vm="
 	flagWaitPID     = "--wait-pid="
@@ -29,6 +30,8 @@ type WindowArgs struct {
 	// StartVM is a VM to start as the GUI's StartVM would (Guest Tools and
 	// the Win10 cold-reboot watcher included).
 	StartVM string
+	// ResumeVM 只执行恢复，不把未挂起的虚拟机当作普通启动。
+	ResumeVM string
 	// StartDriver identifies the VM's owning driver when names are ambiguous.
 	StartDriver string
 	// StartResult is a file the window writes a StartResult to once StartVM
@@ -54,6 +57,11 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 			w.SafeMode = true
 		case strings.HasPrefix(a, flagStartVM):
 			w.StartVM = strings.TrimPrefix(a, flagStartVM)
+		case strings.HasPrefix(a, flagResumeVM):
+			w.ResumeVM = strings.TrimPrefix(a, flagResumeVM)
+			if w.ResumeVM == "" {
+				return WindowArgs{}, false
+			}
 		case strings.HasPrefix(a, flagStartDriver):
 			w.StartDriver = strings.TrimPrefix(a, flagStartDriver)
 		case strings.HasPrefix(a, flagStartResult):
@@ -73,7 +81,7 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 			return WindowArgs{}, false
 		}
 	}
-	return w, true
+	return w, w.StartVM == "" || w.ResumeVM == ""
 }
 
 // Args is the inverse of ParseWindowArgs.
@@ -87,6 +95,9 @@ func (w WindowArgs) Args() []string {
 	}
 	if w.StartVM != "" {
 		out = append(out, flagStartVM+w.StartVM)
+	}
+	if w.ResumeVM != "" {
+		out = append(out, flagResumeVM+w.ResumeVM)
 	}
 	if w.StartDriver != "" {
 		out = append(out, flagStartDriver+w.StartDriver)

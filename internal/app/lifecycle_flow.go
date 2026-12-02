@@ -81,7 +81,7 @@ func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
-	return driver.VMInfo{Name: detail.Name, DriverID: driver.BuiltinReimsMacOSDriverID, State: detail.State, CPUs: detail.CPUs, Memory: detail.Memory, DiskSummary: detail.Disk, DiskPath: resolveVMDiskPath(detail), Directory: detail.Directory, Network: detail.Network, SSHPort: detail.SSHPort}, nil
+	return driver.VMInfo{Name: detail.Name, DriverID: driver.BuiltinReimsMacOSDriverID, State: detail.State, CPUs: detail.CPUs, Memory: detail.Memory, DiskSummary: detail.Disk, DiskPath: detail.DiskPath(), Directory: detail.Directory, Network: detail.Network, SSHPort: detail.SSHPort}, nil
 }
 
 func (a *App) GetVMInfo(driverID, name string) (driver.VMInfo, error) {
@@ -198,6 +198,9 @@ func (a *App) stopVMWithDriverCtx(ctx context.Context, driverID, name string, fo
 		a.mu.Unlock()
 		return err
 	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.stopPacketBridge(ref.Name)
+	}
 	a.mu.Lock()
 	delete(a.pendingChanges, key)
 	a.mu.Unlock()
@@ -277,7 +280,7 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		}
 		return a.deleteVMLegacy(name, keepFiles)
 	}
-	_, vm, err := svc.Resolve(context.Background(), driverID, name)
+	d, vm, err := svc.ResolveForDelete(context.Background(), driverID, name)
 	if err != nil {
 		return err
 	}
@@ -290,7 +293,7 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		removed, delErr := a.deleteVMWithGuestTools(ref.Name, func() error {
-			return svc.Delete(context.Background(), ref, keepFiles, w, w)
+			return svc.DeleteResolved(context.Background(), d, vm, keepFiles, w, w)
 		}, func() (bool, error) {
 			vms, lerr := a.listVMsInternal(context.Background())
 			if lerr != nil {
@@ -308,9 +311,12 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		}
 		err = delErr
 	} else {
-		if err := svc.Delete(context.Background(), ref, keepFiles, w, w); err != nil {
+		if err := svc.DeleteResolved(context.Background(), d, vm, keepFiles, w, w); err != nil {
 			return err
 		}
+	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.stopPacketBridge(ref.Name)
 	}
 	a.mu.Lock()
 	delete(a.pendingChanges, key)
@@ -328,5 +334,5 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 	}
 	a.wakePoll()
 	a.emitLifecycleStateChanged()
-	return nil
+	return err
 }

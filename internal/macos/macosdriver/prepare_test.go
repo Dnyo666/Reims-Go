@@ -1,6 +1,8 @@
 package macosdriver
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func argKeys(in plugin.StartIntent) []string {
@@ -28,6 +31,11 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 	rep := host.Report{NeedsColdRebootWorkaround: true}
 	root := cfg.DataRoot
 	tools := reims.MergeGuestToolsArgs("-cpu host", "tools.img")
+	management, err := reims.GuestToolsNetworkUnixArgs(root, "out.sock", "in.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools += " " + reims.JoinShellArgs(management)
 	attached := qmp.MergeWin10RebootUnixArgs(tools, qmp.RebootSocketPath(root, cfg.TempDir(), "mac"))
 	d := &ReimsMacOSDriver{opts: Options{OwnerID: owner}}
 	intent := plugin.StartIntent{PluginID: owner}
@@ -41,7 +49,8 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 		active := map[string]bool{owner: true, builtin.IDGuestTools: enabled}
 		base := startBaseArgs(attached, false, active)
 		out := plugin.ReconcileStartIntentsForDriver(base, &plugin.ArgLedger{}, active, owner, []plugin.StartIntent{intent})
-		if strings.Contains(out.ExtraArgs, "-no-reboot") || !strings.Contains(out.ExtraArgs, "-cpu host") ||
+		if strings.Contains(out.ExtraArgs, "-no-reboot") || strings.Contains(out.ExtraArgs, "reimstools-net") ||
+			!strings.Contains(out.ExtraArgs, "-cpu host") ||
 			reims.HasGuestToolsArgs(out.ExtraArgs) != enabled {
 			t.Fatalf("Guest Tools enabled=%v: unexpected launch args %q", enabled, out.ExtraArgs)
 		}
@@ -90,5 +99,65 @@ func TestPrepareWorkaroundsHonourSettingsAndRuntime(t *testing.T) {
 	}
 	if len(in.Args) != 0 || len(in.PostStart) != 0 {
 		t.Fatalf("disabled cold reboot = %+v", in)
+	}
+}
+
+func TestNestedVirtFollowsTheVMSwitch(t *testing.T) {
+	const owner = "test.macos"
+	const owned = "-global driver=x86_64-cpu,property=vmx,value=on"
+	dir := t.TempDir()
+	rep := host.Report{WHPXCaps: host.WHPXCapabilities{NestedVMX: true}}
+	prepare := func(userArgs string, rep host.Report) plugin.StartIntent {
+		in := plugin.StartIntent{PluginID: owner}
+		AppendNestedVirtIntent(&in, "en-US", dir, userArgs, rep)
+		return in
+	}
+	if in := prepare("", rep); !slices.Contains(in.ClearKeys, keyNestedVirt) || len(in.Args) != 0 {
+		t.Fatalf("switched off = %+v", in)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".reims-go-nested-virt.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if in := prepare("", rep); len(in.Warnings) != 1 || len(in.Args) != 0 {
+		t.Fatalf("damaged switch = %+v", in)
+	}
+
+	if err := vmstart.SaveVMNestedVirt(dir, vmstart.VMNestedVirtConfig{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if in := prepare("", host.Report{}); len(in.Args) != 0 || len(in.Warnings) != 1 {
+		t.Fatalf("unsupported host = %+v", in)
+	}
+	if in := prepare("-accel whpx,kernel-irqchip=off", rep); len(in.Args) != 0 || len(in.Warnings) != 1 {
+		t.Fatalf("userspace interrupt controller = %+v", in)
+	}
+	if in := prepare(owned, rep); len(in.Args) != 0 {
+		t.Fatalf("user owns VMX argument = %+v", in)
+	}
+	in := prepare("", rep)
+	if !slices.Equal(argKeys(in), []string{keyNestedVirt}) || !in.Args[0].Builtin ||
+		in.Args[0].PluginID != owner || strings.Join(in.Args[0].Tokens, " ") != owned {
+		t.Fatalf("switched on = %+v", in.Args)
+	}
+
+	const user = "-cpu host -machine kernel-irqchip=on"
+	active := map[string]bool{owner: true}
+	ledger := &plugin.ArgLedger{}
+	on := plugin.ReconcileStartIntentsForDriver(user, ledger, active, owner, []plugin.StartIntent{in})
+	if on.ExtraArgs != user+" "+owned {
+		t.Fatalf("launch args with the switch on = %q", on.ExtraArgs)
+	}
+	// reims-ctl 3731afd-p3 quotes the property when returning extra args.
+	readback := user + " -global 'driver=x86_64-cpu,property=vmx,value=on'"
+	if got := plugin.UserExtraArgs(readback, ledger); got != user {
+		t.Fatalf("what is left to the VM's own arguments = %q", got)
+	}
+
+	if err := vmstart.SaveVMNestedVirt(dir, vmstart.VMNestedVirtConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	off := plugin.ReconcileStartIntentsForDriver(readback, ledger, active, owner, []plugin.StartIntent{prepare("", rep)})
+	if off.ExtraArgs != user {
+		t.Fatalf("launch args after switching off = %q", off.ExtraArgs)
 	}
 }

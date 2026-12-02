@@ -254,7 +254,7 @@ func (*OSClipboard) ReadText() (string, error) {
 
 type clipboardSnapshot struct {
 	text            []uint16
-	png             []byte
+	png             []byte // Validated before the snapshot is returned to the cache.
 	dib             []byte
 	kind            ClipKind
 	imageReadFailed bool
@@ -264,8 +264,8 @@ func (snap clipboardSnapshot) payload() ClipPayload {
 	if snap.kind == ClipText && len(snap.text) > 0 && snap.text[0] != 0 {
 		return ClipPayload{Kind: ClipText, Data: []byte(decodeClipboardText(snap.text))}
 	}
-	if data, ok := ValidatePNG(snap.png); ok {
-		return ClipPayload{Kind: ClipPNG, Data: data}
+	if len(snap.png) > 0 {
+		return ClipPayload{Kind: ClipPNG, Data: snap.png}
 	}
 	if len(snap.dib) > 0 {
 		if data, err := DecodeDIBToPNG(snap.dib); err == nil && len(data) <= MaxClipboardBytes {
@@ -283,11 +283,14 @@ func (snap *clipboardSnapshot) readImagesLocked(wantImage bool, pngFormat uintpt
 		}
 		var err error
 		snap.png, snap.imageReadFailed, err = readImage(pngFormat, MaxClipboardBytes)
-		if err != nil {
+		if err != nil || len(snap.png) > 0 {
 			return err
 		}
 	}
-	// Keep the DIB from this snapshot in case the PNG fails validation after close.
+	return snap.readDIBLocked(wantImage, available, readImage)
+}
+
+func (snap *clipboardSnapshot) readDIBLocked(wantImage bool, available func(uintptr) bool, readImage func(uintptr, int) ([]byte, bool, error)) error {
 	if available(cfDIB) {
 		snap.kind = ClipEmpty
 		if wantImage {
@@ -353,27 +356,71 @@ func (c *clipboardCache) readForSync(wantImage bool, sequence func() uint32, rea
 
 func (c *OSClipboard) readClipboardSnapshot(wantImage bool) (clipboardSnapshot, uint32, error) {
 	pngFormat, _ := registerPNGFormat()
+	reader := clipboardSnapshotReader{
+		withClipboard: func(read func() error) error {
+			return onClipboardThread(func(hwnd uintptr) error {
+				return withOpenClipboard(hwnd, read)
+			})
+		},
+		sequence: c.SequenceNumber,
+		available: func(format uintptr) bool {
+			available, _, _ := procIsClipboardFormatAvail.Call(format)
+			return available != 0
+		},
+		readText:  readUnicodeTextLocked,
+		readImage: readClipboardImageLocked,
+	}
+	return reader.read(wantImage, pngFormat)
+}
+
+type clipboardSnapshotReader struct {
+	withClipboard func(func() error) error
+	sequence      func() uint32
+	available     func(uintptr) bool
+	readText      func() ([]uint16, error)
+	readImage     func(uintptr, int) ([]byte, bool, error)
+}
+
+func (r clipboardSnapshotReader) read(wantImage bool, pngFormat uintptr) (clipboardSnapshot, uint32, error) {
 	var snap clipboardSnapshot
 	var seq uint32
-	err := onClipboardThread(func(hwnd uintptr) error {
-		return withOpenClipboard(hwnd, func() error {
-			defer func() { seq = c.SequenceNumber() }()
-			if avail, _, _ := procIsClipboardFormatAvail.Call(cfUnicodeText); avail != 0 {
-				var err error
-				snap.text, err = readUnicodeTextLocked()
-				if err != nil {
-					return err
-				}
-				snap.kind = ClipText
-				if len(snap.text) > 0 && snap.text[0] != 0 {
-					return nil
-				}
+	err := r.withClipboard(func() error {
+		defer func() { seq = r.sequence() }()
+		if r.available(cfUnicodeText) {
+			var err error
+			snap.text, err = r.readText()
+			if err != nil {
+				return err
 			}
-			return snap.readImagesLocked(wantImage, pngFormat, func(format uintptr) bool {
-				avail, _, _ := procIsClipboardFormatAvail.Call(format)
-				return avail != 0
-			}, readClipboardImageLocked)
-		})
+			snap.kind = ClipText
+			if len(snap.text) > 0 && snap.text[0] != 0 {
+				return nil
+			}
+		}
+		return snap.readImagesLocked(wantImage, pngFormat, r.available, r.readImage)
+	})
+	if err != nil || len(snap.png) == 0 {
+		return snap, seq, err
+	}
+
+	// Decode outside the Win32 clipboard lock. Reopen for DIB only when PNG
+	// validation fails, and only read it from the same clipboard generation.
+	validPNG, ok := ValidatePNG(snap.png)
+	snap.png = validPNG
+	if ok {
+		return snap, seq, nil
+	}
+	if seq == 0 {
+		snap.imageReadFailed = true
+		return snap, seq, nil
+	}
+	err = r.withClipboard(func() error {
+		if r.sequence() != seq {
+			snap.imageReadFailed = true
+			return nil
+		}
+		defer func() { seq = r.sequence() }()
+		return snap.readDIBLocked(true, r.available, r.readImage)
 	})
 	return snap, seq, err
 }

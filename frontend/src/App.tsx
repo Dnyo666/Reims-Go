@@ -18,6 +18,7 @@ import { LogLine, appendLog } from './lib/logs'
 import { macOSMajor } from './macos/macosRelease'
 import { currentTask, finishedTaskTTL, isActiveInstallerTask, pruneFinishedTasks, upsertTask } from './lib/tasks'
 import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFonts, emitThemeEvent, notifyInteractiveThemeState, type UIStateSnapshot } from './lib/themeEngine'
+import { hasVisibleDialog } from './lib/dialogState'
 import { latestVMStatsWithDriver, refreshSubscribedVMStats, refreshVMStatsWithDriver } from './lib/vmStats'
 import { vmRefKey } from './lib/vmRef'
 import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail } from './types'
@@ -193,6 +194,7 @@ export const App: React.FC = () => {
   logsOpenRef.current = logsOpen
   const [taskMap, setTaskMap] = useState<Record<string, Task>>({})
   const onTaskRef = useRef<(task: Task) => void>(() => {})
+  const onHostDropAckRef = useRef<(ack: { status: string; error?: string }) => void>(() => {})
   const notifiedTasks = useRef(new Map<string, number>())
   const [setupStage, setSetupStage] = useState<'folder' | 'runtime' | null>(null)
 
@@ -340,8 +342,18 @@ export const App: React.FC = () => {
 
   useEffect(() => () => { disposeActiveThemeAndLocaleFonts() }, [])
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const pushToast = toasts.push
+  useEffect(() => events.onHostDrop(({ delivered, mode }) => {
+    if (mode !== 'l1_share' || delivered.length === 0) return
+    const title = delivered.length === 1
+      ? t(locale, 'toastFileDelivered', { name: delivered[0] })
+      : t(locale, 'toastFilesDelivered', { n: delivered.length })
+    pushToast({ kind: 'ok', title })
+  }), [locale, pushToast])
+  useEffect(() => events.onHostDropAck((ack) => onHostDropAckRef.current(ack)), [])
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
+  const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
   const canSuspend = state?.can_suspend ?? false
 
@@ -506,7 +518,7 @@ export const App: React.FC = () => {
     el.dataset.sidebarCollapsed = String(!sidebarOpen)
     el.dataset.safeMode = String(!!state?.safe_mode)
     notifyInteractiveThemeState(uiStateRef.current)
-  }, [currentView, effectiveState, isBusyAny, hasAnyError, sidebarOpen, state?.safe_mode, locale, dir, theme])
+  }, [currentView, effectiveState, isBusyAny, hasAnyError, sidebarOpen, state?.safe_mode, locale, dir, theme, reducedMotion])
 
   // UI SDK event stream (ui-contract UI_CONTRACT_SDK_EVENTS). emitThemeEvent is
   // a no-op unless an interactive theme is loaded; payloads carry no paths.
@@ -603,6 +615,9 @@ export const App: React.FC = () => {
       copyDetailsLabel: tr('errCopyDetails'),
       action: { label: tr('viewLogs'), onClick: () => openLogs('app') },
     })
+  }
+  onHostDropAckRef.current = (ack) => {
+    if (ack.status === 'failed') fail(tr('failDrop'), ack.error || '')
   }
 
   const activeVMBusy = (name: string): VMAction | undefined => {
@@ -870,7 +885,8 @@ export const App: React.FC = () => {
         borderless: false,
         capture: false,
         audio: true,
-        network: !isOffline,
+        network: true,
+        network_mode: 'nat',
         ssh_port: 0,
         logs: true,
         guest_lang: defaultGuestLang(locale),
@@ -895,6 +911,23 @@ export const App: React.FC = () => {
       })
       .catch((e) => {
         void refresh()
+        const parsed = parseAppError(e)
+        if (parsed.code === 'E_NETWORK_CREATE_BRIDGE_PENDING') {
+          setSelected(name)
+          toasts.push({
+            kind: 'error',
+            title: tr('toastCreated', { name }),
+            description: parsed.summary,
+            errorCode: parsed.code,
+            rawDetail: parsed.rawDetail,
+            detailsLabel: tr('errRawDetailsToggle'),
+            copyDetailsLabel: tr('errCopyDetails'),
+            action: { label: tr('settings'), onClick: () => {
+              api.GetVMDetail(name).then((d) => { setDetail(d); setSelected(name); setShowSettings(true) }).catch((err) => fail(tr('failGeneric'), err))
+            } },
+          })
+          return
+        }
         if (/\bcontext canceled\b/i.test(errText(e))) {
           toasts.push({
             kind: 'ok',
@@ -904,7 +937,6 @@ export const App: React.FC = () => {
           })
           return
         }
-        const parsed = parseAppError(e)
         toasts.push({
           kind: 'error',
           title: tr('failCreate', { name }),
@@ -939,7 +971,7 @@ export const App: React.FC = () => {
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
-    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+    if (hasVisibleDialog()) return
     const k = e.key.toLowerCase()
     if (k === 'n') { e.preventDefault(); openWizard() }
     else if (k === ',' && detail && effectiveState !== 'suspended' && effectiveState !== 'suspending' && effectiveState !== 'resuming') { e.preventDefault(); setShowSettings(true) }
@@ -1318,6 +1350,7 @@ export const App: React.FC = () => {
           <CreateWizard
             locale={locale}
             host={state.host}
+            fixedModeSupported={fixedModeSupported}
             tasks={Object.values(taskMap)}
             draft={wizardDraft}
             onClose={() => { setShowWizard(false); setWizardDraft(null) }}
@@ -1334,6 +1367,7 @@ export const App: React.FC = () => {
             driverID={selectedVM?.driver_id ?? ''}
             stats={latestVMStatsWithDriver(selectedVM?.driver_id ?? '', detail.name)}
             host={state.host}
+            fixedModeSupported={fixedModeSupported}
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
             onCopy={copy}

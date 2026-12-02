@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,19 +35,24 @@ func (d *resumeGuestToolsDriver) Resume(_ context.Context, req driver.ResumeRequ
 func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 	resumeErr := errors.New("resume failed")
 	for _, tc := range []struct {
-		name             string
-		manifest         string
-		unicodeInput     bool
-		savedConfig      bool
-		preRegistered    bool
-		concurrentUpdate bool
-		resumeErr        error
+		name              string
+		manifest          string
+		unicodeInput      bool
+		windowDrop        bool
+		savedConfig       bool
+		preRegistered     bool
+		concurrentUpdate  bool
+		concurrentReplace bool
+		resumeErr         error
 	}{
 		{name: "runtime installed=true", manifest: `{"commit":"legacy"}`, savedConfig: true},
 		{name: "runtime installed=false", savedConfig: true},
 		{name: "failure rolls back new registration", savedConfig: true, resumeErr: resumeErr},
 		{name: "failure keeps preexisting registration", savedConfig: true, preRegistered: true, resumeErr: resumeErr},
 		{name: "failure keeps concurrent registration update", savedConfig: true, concurrentUpdate: true, resumeErr: resumeErr},
+		{name: "failure keeps replacement registration", savedConfig: true, concurrentReplace: true, resumeErr: resumeErr},
+		{name: "resume preserves both window bridges", savedConfig: true, unicodeInput: true, windowDrop: true,
+			manifest: `{"commit":"window-bridges","capabilities":["win32-unicode-input","window-file-drop"]}`},
 		{name: "Unicode input failure rolls back new registration", savedConfig: true, unicodeInput: true, resumeErr: resumeErr,
 			manifest: `{"commit":"unicode","capabilities":["win32-unicode-input"]}`},
 		{name: "no saved config leaves bridge stopped", resumeErr: resumeErr},
@@ -64,7 +70,8 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 					t.Fatal(err)
 				}
 				active, err := rt.ResolveActive(cfg)
-				if err != nil || active.Manifest.HasCapability("win32-unicode-input") != tc.unicodeInput {
+				if err != nil || active.Manifest.HasCapability("win32-unicode-input") != tc.unicodeInput ||
+					active.Manifest.HasCapability("window-file-drop") != tc.windowDrop {
 					t.Fatalf("unexpected runtime capabilities: %+v, %v", active, err)
 				}
 			}
@@ -128,18 +135,26 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 					{Name: name, DriverID: driverID, Directory: vmDir, State: "suspended"},
 				}},
 				onResume: func(req driver.ResumeRequest) {
+					var wantEnv []string
 					if tc.unicodeInput && tc.savedConfig {
-						if len(req.ExtraEnv) != 2 ||
-							req.ExtraEnv[0] != fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port) ||
-							req.ExtraEnv[1] != "REIMS_GO_INPUT_TOKEN="+saved.Token {
-							t.Error("missing Unicode input environment")
+						wantEnv = append(wantEnv, fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port), "REIMS_GO_INPUT_TOKEN="+saved.Token)
+					}
+					if tc.windowDrop && tc.savedConfig {
+						token := srv.HostDropToken(driverID, name)
+						if token == "" {
+							t.Fatal("missing window drop registration")
 						}
-					} else if len(req.ExtraEnv) != 0 {
-						t.Error("unexpected Unicode input environment")
+						wantEnv = append(wantEnv, fmt.Sprintf("REIMS_GO_DROP_URL=http://127.0.0.1:%d/v1/host-drop", port), "REIMS_GO_DROP_TOKEN="+token)
+					}
+					if !slices.Equal(req.ExtraEnv, wantEnv) {
+						t.Error("unexpected window bridge environment")
 					}
 					if tc.savedConfig {
 						ping(http.StatusOK)
-						if tc.concurrentUpdate {
+						if tc.concurrentReplace {
+							srv.UnregisterVM(name)
+						}
+						if tc.concurrentUpdate || tc.concurrentReplace {
 							updated := saved
 							updated.PreventSleep = !updated.PreventSleep
 							srv.RegisterVM(updated)
@@ -179,7 +194,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 				if a.guestTools != nil {
 					t.Fatal("resuming a VM without Guest Tools config started a bridge")
 				}
-			} else if tc.resumeErr != nil && !tc.preRegistered && !tc.concurrentUpdate {
+			} else if tc.resumeErr != nil && !tc.preRegistered && !tc.concurrentUpdate && !tc.concurrentReplace {
 				ping(http.StatusUnauthorized)
 			} else {
 				ping(http.StatusOK)

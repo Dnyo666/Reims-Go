@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Client wraps reims-ctl invocations using an isolated portable runtime.
@@ -26,20 +28,50 @@ type Client struct {
 	Env    []string
 	Locale i18n.Locale
 
-	probeGPUs func() []host.GPUInfo
-	statFile  func(string) (os.FileInfo, error)
+	imagesDir   string
+	registryDir string
+	probeGPUs   func() []host.GPUInfo
+	statFile    func(string) (os.FileInfo, error)
 }
 
 func NewClient(cfg *config.Config, installed rt.Installed) *Client {
-	var loc i18n.Locale
-	if cfg != nil {
-		loc = cfg.Locale
-	}
-	return &Client{
+	c := &Client{
 		Binary: installed.ReimsCtlPath(),
 		Env:    rt.BuildChildEnv(cfg, installed),
-		Locale: loc,
 	}
+	if cfg != nil {
+		c.Locale = cfg.Locale
+		if cfg.DataRoot != "" {
+			c.imagesDir = cfg.ImagesDir()
+			c.registryDir = filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
+			for _, entry := range c.Env {
+				key, value, _ := strings.Cut(entry, "=")
+				if strings.EqualFold(key, "REIMS_CTL_CONFIG_DIR") {
+					c.registryDir = value
+				}
+			}
+		}
+	}
+	return c
+}
+
+// DiskPath resolves the system disk path returned by reims-ctl show.
+func (d VMDetail) DiskPath() string {
+	raw := strings.TrimSpace(d.Disk)
+	if idx := strings.LastIndex(raw, " ("); idx > 0 && strings.HasSuffix(raw, ")") {
+		raw = strings.TrimSpace(raw[:idx])
+	}
+	raw = config.ExpandHomePath(raw)
+	if filepath.IsAbs(raw) {
+		return raw
+	}
+	if d.Directory == "" {
+		return ""
+	}
+	if raw == "" {
+		raw = "disk.qcow2"
+	}
+	return filepath.Join(d.Directory, raw)
 }
 
 type VMListItem = driver.VMListItem
@@ -68,6 +100,7 @@ type VMDetail struct {
 	AudioRaw               string `json:"audio_raw"`
 	Network                bool   `json:"network"`
 	NetworkSummary         string `json:"network_summary"`
+	NetworkMode            string `json:"network_mode"`
 	SSHPort                int    `json:"ssh_port"`
 	Logs                   bool   `json:"logs"`
 	LogLevel               string `json:"log_level"`
@@ -84,9 +117,12 @@ type VMDetail struct {
 	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
 	// GuestToolsDisabled is set when the Guest Tools plugin is switched off.
 	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
-	SharedDir          string       `json:"shared_dir,omitempty"`
-	GuestLang          string       `json:"guest_lang,omitempty"`
-	SuspendInfo        *SuspendInfo `json:"suspend_info,omitempty"`
+	SharedDir          string `json:"shared_dir,omitempty"`
+	GuestLang          string `json:"guest_lang,omitempty"`
+	// NestedVirt is the VM's nested-virtualization switch (vmstart.ReadVMNestedVirt).
+	NestedVirt        bool         `json:"nested_virt"`
+	NestedVirtInvalid bool         `json:"nested_virt_invalid,omitempty"`
+	SuspendInfo       *SuspendInfo `json:"suspend_info,omitempty"`
 }
 
 type ValidationIssue struct {
@@ -120,6 +156,8 @@ type CreateOpts struct {
 	Capture        *bool  `json:"capture,omitempty"`
 	Audio          *bool  `json:"audio,omitempty"`
 	Network        *bool  `json:"network,omitempty"`
+	NetworkMode    string `json:"network_mode,omitempty"`
+	UplinkGUID     string `json:"uplink_guid,omitempty"`
 	SSHPort        int    `json:"ssh_port,omitempty"`
 	Logs           *bool  `json:"logs,omitempty"`
 	GuestLang      string `json:"guest_lang,omitempty"`
@@ -147,6 +185,8 @@ type SetOpts struct {
 	ExtraArgs      *string  `json:"extra_args,omitempty"`
 	Env            []string `json:"env,omitempty"`
 	GuestLang      string   `json:"guest_lang,omitempty"`
+	// NestedVirt is Reims-Go's own switch (vmstart.SaveVMNestedVirt), not a reims-ctl option.
+	NestedVirt *bool `json:"nested_virt,omitempty"`
 }
 
 var (
@@ -183,6 +223,12 @@ func ValidateCreate(o CreateOpts, rep host.Report) []ValidationIssue {
 // ValidateCreateLocalized performs pre-save validation with localized issue messages.
 func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
+	if o.NetworkMode != "" && o.NetworkMode != "off" && o.NetworkMode != "nat" && o.NetworkMode != "bridge" {
+		issues = append(issues, ValidationIssue{Field: "network_mode", Code: "invalid_network_mode", Message: i18n.T(loc, "validate.invalid_network_mode")})
+	}
+	if o.NetworkMode == "bridge" && strings.TrimSpace(o.UplinkGUID) == "" {
+		issues = append(issues, ValidationIssue{Field: "uplink_guid", Code: "bridge_uplink_required", Message: i18n.T(loc, "validate.bridge_uplink_required")})
+	}
 	name := strings.TrimSpace(o.Name)
 	if !reVMName.MatchString(name) {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "invalid_name", Message: i18n.T(loc, "validate.invalid_name")})
@@ -668,6 +714,11 @@ func ParseShow(name, text string) VMDetail {
 			d.ExtraArgs = v
 		}
 	}
+	rec, _ := ReadNetworkRecord(d.Directory)
+	d.NetworkMode = EffectiveNetworkMode(d.Network, d.ExtraArgs, rec)
+	if d.NetworkMode == "bridge" {
+		d.NetworkSummary = "Npcap"
+	}
 	return d
 }
 
@@ -713,7 +764,38 @@ func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	if err := c.run(ctx, &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
-	return ParseShow(name, out.String()), nil
+	d := ParseShow(name, out.String())
+	applyBorderlessResolutionFallback(&d)
+	return d, nil
+}
+
+func applyBorderlessResolutionFallback(d *VMDetail) {
+	if !d.Borderless || d.Directory == "" || reResIn.FindString(d.Display) != "" {
+		return
+	}
+	if res := readVMDisplayResolution(d.Directory); res != "" {
+		d.Resolution = res
+	}
+}
+
+func readVMDisplayResolution(vmDir string) string {
+	data, err := os.ReadFile(filepath.Join(vmDir, "vm.toml"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Display struct {
+			Resolution string
+		}
+	}
+	if err := toml.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	res := strings.TrimSpace(cfg.Display.Resolution)
+	if !reRes.MatchString(res) {
+		return ""
+	}
+	return res
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
@@ -737,7 +819,10 @@ func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
-	return c.run(ctx, stdout, stderr, args...)
+	if c.imagesDir == "" || o.Disk == "" {
+		return c.run(ctx, stdout, stderr, args...)
+	}
+	return c.createWithDisk(ctx, o, args, stdout, stderr)
 }
 
 func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) error {
@@ -749,6 +834,11 @@ func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) e
 }
 
 func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Writer) error {
+	release, err := c.LockDiskForWrite(ctx, name, "")
+	if err != nil {
+		return err
+	}
+	defer release()
 	return c.run(ctx, stdout, stderr, "start", name)
 }
 
@@ -798,5 +888,11 @@ func BuildDeleteArgs(name string, keepFiles bool) []string {
 }
 
 func (c *Client) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
-	return c.run(ctx, stdout, stderr, BuildDeleteArgs(name, keepFiles)...)
+	removeVM := func() error {
+		return c.run(ctx, stdout, stderr, BuildDeleteArgs(name, keepFiles)...)
+	}
+	if c.imagesDir == "" {
+		return removeVM()
+	}
+	return c.deleteWithCoW(ctx, name, keepFiles, removeVM)
 }

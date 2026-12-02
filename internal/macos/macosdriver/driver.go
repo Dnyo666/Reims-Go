@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // ReimsMacOSCapabilities lists all capabilities supported by builtin.driver.reims-macos.
@@ -39,6 +40,7 @@ type Options struct {
 	ColdRebootEnabled      func() bool
 	MigrateLedger          func(*plugin.ArgLedger)
 	PrepareGuestToolsImage func(string, string) error
+	PrepareNetwork         func(context.Context, string, bool) (func(), error)
 }
 
 type ReimsMacOSDriver struct {
@@ -151,7 +153,7 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		CPUs:         det.CPUs,
 		Memory:       det.Memory,
 		DiskSummary:  det.Disk,
-		DiskPath:     resolveVMDiskPath(det),
+		DiskPath:     det.DiskPath(),
 		Directory:    det.Directory,
 		Network:      det.Network,
 		SSHPort:      det.SSHPort,
@@ -249,6 +251,11 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 	defer release()
 	if reims.HasCtlSetChanges(opts) {
 		if err := c.Set(ctx, opts, stdout, stderr); err != nil {
+			return err
+		}
+	}
+	if opts.NestedVirt != nil {
+		if err := vmstart.SaveVMNestedVirt(cur.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
 			return err
 		}
 	}

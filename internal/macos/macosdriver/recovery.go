@@ -56,7 +56,7 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 	stripped := reims.StripOfflineHelperArgs(det.ExtraArgs)
 	setOpts := reims.SetOpts{Name: name}
 	needSet, upgradedNVMe := false, false
-	if !det.Network {
+	if shouldEnableNetworkAfterInstall(det) {
 		on := true
 		setOpts.Network = &on
 		needSet = true
@@ -99,9 +99,18 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 	}
 	return map[string]any{
 		"running": running, "upgraded_nvme": upgradedNVMe,
-		"installer_ejected": det.HasInstaller, "network_enabled": !det.Network,
+		"installer_ejected": det.HasInstaller, "network_enabled": setOpts.Network != nil,
 		"disk_controller_from": det.DiskController, "recovery_pending": recoveryPending,
 	}, nil
+}
+
+func shouldEnableNetworkAfterInstall(det reims.VMDetail) bool {
+	if det.Network {
+		return false
+	}
+	rec, _ := reims.ReadNetworkRecord(det.Directory)
+	mode := reims.EffectiveNetworkMode(det.Network, det.ExtraArgs, rec)
+	return mode != "bridge" && mode != "custom"
 }
 
 func (d *ReimsMacOSDriver) replayGuestLang(ctx context.Context, vmDir string) error {

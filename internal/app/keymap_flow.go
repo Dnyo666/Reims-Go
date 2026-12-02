@@ -13,13 +13,15 @@ const KeymapRequiredAgentVersion = guesttools.KeymapAgentVersion
 const keymapStatusMaxAge = 30 * time.Second
 
 type VMKeymapUpdate struct {
-	Preset   string            `json:"preset"`
-	Bindings map[string]string `json:"bindings"`
+	Preset               string            `json:"preset"`
+	Bindings             map[string]string `json:"bindings"`
+	CaptureHostShortcuts *bool             `json:"capture_host_shortcuts,omitempty"`
 }
 
 type VMKeymapStatus struct {
 	Preset                string            `json:"preset"`
 	Bindings              map[string]string `json:"bindings"`
+	CaptureHostShortcuts  bool              `json:"capture_host_shortcuts"`
 	NeedsGuestTools       bool              `json:"needs_guest_tools"`
 	GuestConnected        bool              `json:"guest_connected"`
 	GuestAgentVersion     int               `json:"guest_agent_version,omitempty"`
@@ -46,27 +48,35 @@ func (a *App) SetVMKeymap(name string, req VMKeymapUpdate) (VMKeymapStatus, erro
 	if err != nil {
 		return VMKeymapStatus{}, err
 	}
+	a.keymapMu.Lock()
+	capture := vmstart.ReadVMKeymap(detail.Directory).CaptureHostShortcuts
+	if req.CaptureHostShortcuts != nil {
+		capture = *req.CaptureHostShortcuts
+	}
 	cfg := vmstart.VMKeymapConfig{
-		Preset:   vmstart.KeymapPreset(req.Preset),
-		Bindings: make(map[vmstart.HostModifier]vmstart.GuestModifier, len(req.Bindings)),
+		Preset:               vmstart.KeymapPreset(req.Preset),
+		Bindings:             make(map[vmstart.HostModifier]vmstart.GuestModifier, len(req.Bindings)),
+		CaptureHostShortcuts: capture,
 	}
 	for k, v := range req.Bindings {
 		cfg.Bindings[vmstart.HostModifier(k)] = vmstart.GuestModifier(v)
 	}
 	cfg, err = vmstart.SaveVMKeymap(detail.Directory, cfg)
 	if err != nil {
+		a.keymapMu.Unlock()
 		return VMKeymapStatus{}, err
 	}
-	a.syncKeymapRules()
+	a.syncKeymapRulesLocked()
+	a.keymapMu.Unlock()
 	return a.keymapStatus(name, detail.State == "running", cfg), nil
 }
 
 func (a *App) keymapStatus(name string, running bool, cfg vmstart.VMKeymapConfig) VMKeymapStatus {
-	bindings := vmstart.ResolveKeymapBindings(cfg)
 	status := VMKeymapStatus{
 		Preset:               string(cfg.Preset),
-		Bindings:             keymapBindingStrings(bindings),
-		NeedsGuestTools:      vmstart.NeedsGuestCarrier(bindings),
+		Bindings:             keymapBindingStrings(vmstart.ResolveKeymapBindings(cfg)),
+		CaptureHostShortcuts: cfg.CaptureHostShortcuts,
+		NeedsGuestTools:      vmstart.NeedsGuestCarrier(vmstart.EffectiveKeymapBindings(cfg)),
 		RequiredAgentVersion: KeymapRequiredAgentVersion,
 		Running:              running,
 	}
@@ -98,6 +108,10 @@ func keymapBindingStrings(bindings map[vmstart.HostModifier]vmstart.GuestModifie
 func (a *App) syncKeymapRules() {
 	a.keymapMu.Lock()
 	defer a.keymapMu.Unlock()
+	a.syncKeymapRulesLocked()
+}
+
+func (a *App) syncKeymapRulesLocked() {
 	a.mu.Lock()
 	vms := append([]driver.VMListItem(nil), a.lastVMs...)
 	srv := a.guestTools
@@ -121,17 +135,18 @@ func (a *App) syncKeymapRules() {
 		}
 		targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: dir, PID: uint32(*vm.PID)})
 		pids[vm.Name] = *vm.PID
-		bindings := vmstart.ResolveKeymapBindings(vmstart.ReadVMKeymap(dir))
-		rule := host.KeymapRule{VMName: vm.Name, Bindings: keymapBindingStrings(bindings)}
+		cfg := vmstart.ReadVMKeymap(dir)
+		effective := vmstart.EffectiveKeymapBindings(cfg)
+		rule := host.KeymapRule{VMName: vm.Name, Bindings: keymapBindingStrings(effective)}
 		if srv != nil {
 			if oldPID := a.keymapPIDs[vm.Name]; oldPID != 0 && oldPID != *vm.PID {
 				srv.SetKeymapCarrier(vm.Name, false)
 			}
-			srv.SetKeymapCarrier(vm.Name, svc != nil && vmstart.NeedsGuestCarrier(bindings))
+			srv.SetKeymapCarrier(vm.Name, svc != nil && vmstart.NeedsGuestCarrier(effective))
 			status := srv.Status(vm.Name, keymapStatusMaxAge)
 			rule.CarrierReady = status.Connected && status.KeymapActive && status.AgentVersion >= KeymapRequiredAgentVersion
 		}
-		if len(bindings) != 0 {
+		if len(effective) != 0 {
 			rules = append(rules, rule)
 		}
 	}

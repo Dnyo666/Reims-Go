@@ -32,6 +32,7 @@ const (
 // ContributionCatalog lists every `contributes` key (its JSON name).
 var ContributionCatalog = map[string]ContractStatus{
 	"themes":         ContractStable,
+	"channels":       ContractStable,
 	"uiScripts":      ContractExperimental, // theme.uiScript is the implemented path
 	"locales":        ContractStable,
 	"inputFilters":   ContractStable,
@@ -263,6 +264,23 @@ var reContributionID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 // catalogs: unknown slots, locations, layout values or icon names are errors;
 // experimental ones are accepted and reported by ContractFindings.
 func validateUIContract(m Manifest) error {
+	channelIDs := make(map[string]bool, len(m.Contributes.Channels))
+	for _, channel := range m.Contributes.Channels {
+		if channel.ID != strings.TrimSpace(channel.ID) || !reContributionID.MatchString(channel.ID) {
+			return fmt.Errorf("invalid channel id %q", channel.ID)
+		}
+		if channelIDs[channel.ID] {
+			return fmt.Errorf("duplicate channel id %q", channel.ID)
+		}
+		channelIDs[channel.ID] = true
+		if channel.Framing != "jsonl" {
+			return fmt.Errorf("channel %q uses unsupported framing %q", channel.ID, channel.Framing)
+		}
+	}
+	if len(channelIDs) > 0 && strings.TrimSpace(m.Entry.Sidecar) == "" {
+		return fmt.Errorf("plugin channels require a Sidecar entry")
+	}
+
 	checkSlot := func(what, id, slot, kind string) error {
 		spec, ok := UISlotCatalog[slot]
 		if !ok {

@@ -3,14 +3,24 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -62,10 +72,36 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 	return reims.ValidateSetLocalized(opts, cur, host.Inspect(root), loc), nil
 }
 
-func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
+func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
+	defer a.localizeNetworkError(&err)
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
+	unlock := a.lockVMNetwork(opts.Name)
+	defer unlock()
 	cur, err := a.GetVMDetail(opts.Name)
 	if err != nil {
 		return err
+	}
+	if record, err := reims.ReadNetworkRecord(cur.Directory); err != nil {
+		return err
+	} else if record.Corrupt {
+		return networkmsg.Error("record_invalid", nil)
+	} else if record.Pending {
+		return networkmsg.Error("packet_pending", nil)
+	}
+	if cur.NetworkMode == "bridge" {
+		if opts.Network != nil {
+			return networkmsg.Error("mode_managed", nil)
+		}
+		if opts.ExtraArgs != nil {
+			nextExtra := *opts.ExtraArgs
+			if reims.NetworkMode(false, nextExtra) == "custom" ||
+				!sameSocketPath(reims.PacketBridgeSocket(nextExtra), reims.PacketBridgeSocket(cur.ExtraArgs)) ||
+				reims.PacketBridgePort(nextExtra) != reims.PacketBridgePort(cur.ExtraArgs) {
+				return networkmsg.Error("parameters_managed", nil)
+			}
+		}
 	}
 	a.mu.Lock()
 	root := a.cfg.DataRoot
@@ -92,7 +128,7 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 		if err != nil {
 			return err
 		}
-		_, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
+		locked, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
 		if err != nil {
 			return err
 		}
@@ -100,6 +136,11 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 		if reims.HasCtlSetChanges(opts) {
 			if err := c.Set(context.Background(), opts, w, w); err != nil {
 				a.emitVMLog(opts.Name, "Set error: "+err.Error())
+				return err
+			}
+		}
+		if opts.NestedVirt != nil {
+			if err := vmstart.SaveVMNestedVirt(locked.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
 				return err
 			}
 		}
@@ -138,6 +179,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 		if opts.Borderless != nil && *opts.Borderless != cur.Borderless {
 			diffs = append(diffs, PendingChange{Field: "borderless", From: fmt.Sprintf("%v", cur.Borderless), To: fmt.Sprintf("%v", *opts.Borderless)})
 		}
+		if opts.NestedVirt != nil && *opts.NestedVirt != cur.NestedVirt {
+			diffs = append(diffs, PendingChange{Field: "nested_virt", From: fmt.Sprintf("%v", cur.NestedVirt), To: fmt.Sprintf("%v", *opts.NestedVirt)})
+		}
 		if opts.Audio != nil && *opts.Audio != cur.Audio {
 			diffs = append(diffs, PendingChange{Field: "audio", From: fmt.Sprintf("%v", cur.Audio), To: fmt.Sprintf("%v", *opts.Audio)})
 		}
@@ -163,5 +207,728 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 	}
 	a.emitVMLog(opts.Name, "Updated VM settings for "+opts.Name)
 	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	return nil
+}
+
+type VMNetworkSettings struct {
+	Adapters        []NetworkAdapter `json:"adapters"`
+	UplinkGUID      string           `json:"uplink_guid"`
+	UplinkName      string           `json:"uplink_name"`
+	Ready           bool             `json:"ready"`
+	RecoveryPending bool             `json:"recovery_pending"`
+	Notes           []string         `json:"notes"`
+	Mode            string           `json:"mode"`
+	Running         bool             `json:"running"`
+}
+
+type NetworkAdapter packetbridge.Adapter
+
+func (a *App) ListNetworkAdapters() (result []NetworkAdapter, err error) {
+	defer a.localizeNetworkError(&err)
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Second)
+	defer cancel()
+	adapters, err := packetbridge.ListAdapters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result = make([]NetworkAdapter, 0, len(adapters))
+	for _, adapter := range adapters {
+		result = append(result, NetworkAdapter(adapter))
+	}
+	return result, nil
+}
+
+func sameSocketPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return a == b
+	}
+	return strings.EqualFold(filepath.Clean(filepath.FromSlash(a)), filepath.Clean(filepath.FromSlash(b)))
+}
+
+func normalizeSocketPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.FromSlash(p))
+}
+
+func clearManagedNetworkLedger(vmDir string) {
+	if strings.TrimSpace(vmDir) == "" {
+		return
+	}
+	ledger, err := plugin.LoadArgLedger(vmDir)
+	if err != nil || ledger == nil || len(ledger.Owners) == 0 {
+		return
+	}
+	changed := false
+	if _, ok := ledger.Owners[builtin.IDNpcapBridge]; ok {
+		delete(ledger.Owners, builtin.IDNpcapBridge)
+		changed = true
+	}
+	if frags, ok := ledger.Owners[builtin.IDGuestTools]; ok {
+		kept := frags[:0]
+		for _, f := range frags {
+			if f.Key == "guest-tools-network" {
+				changed = true
+				continue
+			}
+			kept = append(kept, f)
+		}
+		if len(kept) == 0 {
+			delete(ledger.Owners, builtin.IDGuestTools)
+		} else {
+			ledger.Owners[builtin.IDGuestTools] = kept
+		}
+	}
+	if changed {
+		_ = plugin.SaveArgLedger(vmDir, ledger)
+	}
+}
+
+func resolveVMNetworkMAC(ctx context.Context, c networkControlClient, d reims.VMDetail) (string, error) {
+	if mac, err := reims.ReadVMNetworkMAC(d.Directory); err == nil {
+		return mac, nil
+	}
+	if c == nil {
+		return "", networkmsg.Error("args_mac_missing", nil)
+	}
+	command, err := c.CommandText(ctx, d.Name)
+	if err != nil {
+		return "", err
+	}
+	return reims.MainNetworkMAC(command)
+}
+
+func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err error) {
+	defer a.localizeNetworkError(&err)
+	c, err := a.client()
+	if err != nil {
+		return result, err
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
+	defer cancel()
+	d, err := c.Show(ctx, name)
+	if err != nil {
+		return result, err
+	}
+	record, err := reims.ReadNetworkRecord(d.Directory)
+	if err != nil {
+		return result, err
+	}
+	result.Adapters, err = a.ListNetworkAdapters()
+	if err != nil {
+		return result, err
+	}
+	result.Mode = d.NetworkMode
+	result.UplinkGUID = record.UplinkGUID
+	result.RecoveryPending = record.Pending || record.Corrupt
+	result.Ready = d.NetworkMode != "custom" && !result.RecoveryPending
+	if record.Corrupt {
+		result.Notes = append(result.Notes, networkmsg.Text(a.locale(), "err.record_invalid"))
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return result, err
+	}
+	a.mu.Lock()
+	transition := a.transitions[vmKey(name)]
+	a.mu.Unlock()
+	result.Running = networkVMRunning(reims.VMListItem{}, d, transition)
+	for _, item := range list {
+		if item.Name == name {
+			result.Running = networkVMRunning(item, d, transition)
+		}
+	}
+	var selected NetworkAdapter
+	var connected []NetworkAdapter
+	for _, adapter := range result.Adapters {
+		if adapterGUIDKey(adapter.GUID) == adapterGUIDKey(record.UplinkGUID) {
+			selected = adapter
+		}
+		if adapter.Status == "Up" {
+			connected = append(connected, adapter)
+		}
+	}
+	result.UplinkName = selected.Name
+	if result.UplinkGUID == "" && d.NetworkMode != "bridge" && len(connected) == 1 {
+		result.UplinkGUID = connected[0].GUID
+	}
+	if d.NetworkMode == "bridge" {
+		transportOK := true
+		if result.Running || reims.HasSuspendState(d.Directory) {
+			sock := reims.PacketBridgeSocket(d.ExtraArgs)
+			transportOK = sock != "" && (record.SocketPath == "" || sameSocketPath(sock, record.SocketPath))
+			if err := requireExistingUnixNetwork(d); err != nil {
+				transportOK = false
+				result.Notes = append(result.Notes, networkmsg.Summary(err, a.locale()))
+			}
+		}
+		result.Ready = result.Ready && transportOK && selected.GUID != "" && selected.Status == "Up"
+		if !a.npcapPluginEnabled() {
+			result.Ready = false
+			result.Notes = append(result.Notes, networkmsg.Text(a.locale(), "err.plugin_disabled"))
+		}
+		if err := packetbridge.Available(); err != nil {
+			result.Ready = false
+			result.Notes = append(result.Notes, networkmsg.Summary(err, a.locale()))
+		}
+	}
+	return result, nil
+}
+
+func (a *App) ApplyVMNetwork(name, mode, uplink string) (result VMNetworkSettings, err error) {
+	defer a.localizeNetworkError(&err)
+	return a.applyVMNetwork(a.baseCtx(), name, mode, uplink)
+}
+
+func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) (VMNetworkSettings, error) {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return VMNetworkSettings{}, err
+	}
+	if mode != "off" && mode != "nat" && mode != "bridge" {
+		return VMNetworkSettings{}, networkmsg.Error("mode_invalid", nil)
+	}
+	if mode == "bridge" && !a.npcapPluginEnabled() {
+		return VMNetworkSettings{}, networkmsg.Error("plugin_disabled", nil)
+	}
+	unlock := a.lockVMNetwork(name)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
+	defer cancel()
+	c, err := a.client()
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	d, release, err := startprep.LockMutableVM(ctx, c, name)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	defer release()
+	if d.Directory == "" {
+		return VMNetworkSettings{}, networkmsg.Error("directory_missing", nil)
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	a.mu.Lock()
+	transition := a.transitions[vmKey(name)]
+	a.mu.Unlock()
+	running := networkVMRunning(reims.VMListItem{}, d, transition)
+	for _, item := range list {
+		if item.Name == name {
+			running = networkVMRunning(item, d, transition)
+		}
+	}
+	record, err := reims.ReadNetworkRecord(d.Directory)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	if running && (d.State != "running" || transition != "" || mode != "bridge" || d.NetworkMode != "bridge" || record.Pending || record.Corrupt) {
+		return VMNetworkSettings{}, networkmsg.Error("stop_first", nil)
+	}
+	if record.Corrupt {
+		a.stopPacketBridge(d.Name)
+		if err := reims.RemoveNetworkRecord(d.Directory); err != nil {
+			return VMNetworkSettings{}, err
+		}
+		cleaned := reims.StripGuestToolsNetworkArgs(reims.StripPacketBridgeArgs(d.ExtraArgs))
+		if cleaned != d.ExtraArgs {
+			if err := c.Set(ctx, reims.SetOpts{Name: d.Name, ExtraArgs: &cleaned}, io.Discard, io.Discard); err != nil {
+				return VMNetworkSettings{}, networkmsg.Error("config_save", err)
+			}
+		}
+		clearManagedNetworkLedger(d.Directory)
+		d, err = c.Show(ctx, name)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+		record = reims.NetworkRecord{}
+	} else if record.Pending {
+		if err := a.recoverPacketNetwork(ctx, c, d, record); err != nil {
+			return VMNetworkSettings{}, err
+		}
+		d, err = c.Show(ctx, name)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+		record, err = reims.ReadNetworkRecord(d.Directory)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+	}
+	if d.NetworkMode == "custom" {
+		return VMNetworkSettings{}, networkmsg.Error("custom_topology", nil)
+	}
+	var selected packetbridge.Adapter
+	if mode == "bridge" {
+		adapters, err := packetbridge.ListAdapters(ctx)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+		selected, err = selectPacketUplink(adapters, uplink)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+	}
+	if running {
+		if err := a.switchPacketUplink(ctx, c, d, selected, record); err != nil {
+			return VMNetworkSettings{}, err
+		}
+	} else if err := a.applyPacketNetwork(ctx, c, d, mode, selected, record); err != nil {
+		return VMNetworkSettings{}, err
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
+	settings, err := a.GetVMNetworkSettings(name)
+	if err != nil {
+		a.emitLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
+		return VMNetworkSettings{Mode: mode, UplinkGUID: selected.GUID, UplinkName: selected.Name, Ready: true}, nil
+	}
+	return settings, nil
+}
+
+// 未完成操作只恢复该虚拟机配置，不改宿主网卡。
+func (a *App) recoverPacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, record reims.NetworkRecord) error {
+	if reims.NetworkMode(record.PreviousNetwork, record.PreviousExtra) == "custom" {
+		return networkmsg.Error("custom_topology", nil)
+	}
+	prevMode := record.PreviousMode
+	if prevMode == "" {
+		prevMode = reims.NetworkMode(record.PreviousNetwork, record.PreviousExtra)
+		if prevMode == "off" && record.PreviousUplinkGUID != "" && !record.PreviousNetwork {
+			prevMode = "bridge"
+		}
+	}
+	return networkRollback(ctx, func(recoveryCtx context.Context) error {
+		if err := c.Set(recoveryCtx, reims.SetOpts{Name: d.Name, Network: &record.PreviousNetwork, ExtraArgs: &record.PreviousExtra}, io.Discard, io.Discard); err != nil {
+			return err
+		}
+		a.stopPacketBridge(d.Name)
+		if prevMode == "bridge" {
+			restored := reims.NetworkRecord{
+				Version:    1,
+				Mode:       "bridge",
+				SocketPath: reims.PacketBridgeSocket(record.PreviousExtra),
+				PacketPort: reims.PacketBridgePort(record.PreviousExtra),
+				UplinkGUID: record.PreviousUplinkGUID,
+			}
+			if restored.SocketPath == "" && restored.PacketPort == 0 {
+				restored.SocketPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+			}
+			return reims.SaveNetworkRecord(d.Directory, restored)
+		}
+		clearManagedNetworkLedger(d.Directory)
+		return reims.RemoveNetworkRecord(d.Directory)
+	})()
+}
+
+// 启动和恢复只重开 Npcap 通道，不改写封存的设备参数。
+func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) (err error) {
+	defer a.localizeNetworkError(&err)
+	record, err := reims.ReadNetworkRecord(d.Directory)
+	if err != nil {
+		return err
+	}
+	if record.Corrupt {
+		return networkmsg.Error("record_invalid", nil)
+	}
+	if record.Pending {
+		return networkmsg.Error("packet_pending", nil)
+	}
+	if d.NetworkMode != "bridge" {
+		a.stopPacketBridge(d.Name)
+		return nil
+	}
+	if !a.npcapPluginEnabled() {
+		return networkmsg.Error("plugin_disabled", nil)
+	}
+	return a.preparePacketNetwork(a.baseCtx(), c, d, record, false)
+}
+
+func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbridge.Adapter, error) {
+	for _, adapter := range adapters {
+		if guid != "" && adapterGUIDKey(adapter.GUID) == adapterGUIDKey(guid) && adapter.Status == "Up" {
+			return adapter, nil
+		}
+	}
+	return packetbridge.Adapter{}, networkmsg.Error("physical_uplink_select", nil)
+}
+
+func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter, mac, socketPath string, port int) (*packetbridge.Bridge, error) {
+	a.mu.Lock()
+	cfgCopy := *a.cfg
+	a.mu.Unlock()
+	active, err := rt.ResolveActive(&cfgCopy)
+	if err != nil {
+		return nil, err
+	}
+	name := d.Name
+	a.packetMu.Lock()
+	defer a.packetMu.Unlock()
+	if a.packetBridgesStopped {
+		return nil, networkmsg.Error("plugin_disabled", nil)
+	}
+	if a.packetBridges == nil {
+		a.packetBridges = map[string]*packetbridge.Bridge{}
+	}
+	socketPath = normalizeSocketPath(socketPath)
+	if existing := a.packetBridges[name]; existing != nil {
+		cfg := existing.Config()
+		sameWireless := cfg.Wireless != nil && *cfg.Wireless == adapter.Wireless
+		if adapterGUIDKey(cfg.AdapterGUID) == adapterGUIDKey(adapter.GUID) &&
+			sameWireless &&
+			cfg.GuestMAC == mac &&
+			sameSocketPath(cfg.SocketPath, socketPath) &&
+			cfg.Port == port &&
+			cfg.VMDir == d.Directory &&
+			cfg.QEMUPath == active.QemuPath() {
+			return existing, nil
+		}
+		existing.Close()
+		delete(a.packetBridges, name)
+	}
+	wireless := adapter.Wireless
+	bridge, err := packetbridge.Open(packetbridge.Config{
+		AdapterGUID:  adapter.GUID,
+		AdapterIndex: adapter.Index,
+		GuestMAC:     mac,
+		Port:         port,
+		SocketPath:   socketPath,
+		VMDir:        d.Directory,
+		QEMUPath:     active.QemuPath(),
+		Wireless:     &wireless,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.packetBridges[name] = bridge
+	return bridge, nil
+}
+
+func (a *App) stopPacketBridge(name string) {
+	a.packetMu.Lock()
+	defer a.packetMu.Unlock()
+	bridge := a.packetBridges[name]
+	delete(a.packetBridges, name)
+	if bridge != nil {
+		bridge.Close()
+	}
+}
+
+func (a *App) closePacketBridges() {
+	a.packetMu.Lock()
+	defer a.packetMu.Unlock()
+	a.packetBridgesStopped = true
+	bridges := a.packetBridges
+	a.packetBridges = nil
+	for _, bridge := range bridges {
+		bridge.Close()
+	}
+}
+
+// startPacketBridgeRestore 同步开放本次激活的桥接入口，返回取消并等待恢复任务的清理函数。
+// 停用先等待任务退出，再由 closePacketBridges 在同一把锁下关闭入口并释放所有通道。
+func (a *App) startPacketBridgeRestore(parent context.Context, restore func(context.Context)) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	a.packetMu.Lock()
+	a.packetBridgesStopped = false
+	a.packetMu.Unlock()
+	go func() {
+		defer close(done)
+		restore(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, record reims.NetworkRecord, preserveExisting bool) error {
+	if record.Corrupt {
+		return networkmsg.Error("record_invalid", nil)
+	}
+	if record.Pending {
+		return networkmsg.Error("packet_pending", nil)
+	}
+	var (
+		sockPath string
+		port     int
+	)
+	if preserveExisting {
+		if err := requireExistingUnixNetwork(d); err != nil {
+			return err
+		}
+		sockPath = normalizeSocketPath(reims.PacketBridgeSocket(d.ExtraArgs))
+		port = reims.PacketBridgePort(d.ExtraArgs)
+		if sockPath == "" && port == 0 {
+			return networkmsg.Error("packet_pending", nil)
+		}
+	} else {
+		sockPath = normalizeSocketPath(record.SocketPath)
+		if sockPath == "" {
+			sockPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+		}
+		if !sameSocketPath(record.SocketPath, sockPath) || record.Mode != "bridge" || record.PacketPort != 0 {
+			updated := reims.NetworkRecord{
+				Version:    1,
+				Mode:       "bridge",
+				SocketPath: sockPath,
+				UplinkGUID: record.UplinkGUID,
+			}
+			if err := reims.SaveNetworkRecord(d.Directory, updated); err != nil {
+				return err
+			}
+		}
+	}
+	adapters, err := packetbridge.ListAdapters(ctx)
+	if err != nil {
+		return err
+	}
+	adapter, err := selectPacketUplink(adapters, record.UplinkGUID)
+	if err != nil {
+		return err
+	}
+	mac, err := resolveVMNetworkMAC(ctx, c, d)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err = a.ensurePacketBridge(d, adapter, mac, sockPath, port)
+	return err
+}
+
+func (a *App) registerExistingPacketBridges(ctx context.Context) {
+	if ctx.Err() != nil || !a.npcapPluginEnabled() {
+		return
+	}
+	c, err := a.client()
+	if err != nil {
+		return
+	}
+	vms, err := c.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, vm := range vms {
+		if ctx.Err() != nil {
+			return
+		}
+		if vm.State != "running" {
+			continue
+		}
+		d, err := c.Show(ctx, vm.Name)
+		if err != nil || (reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0) {
+			continue
+		}
+		record, err := reims.ReadNetworkRecord(d.Directory)
+		if err == nil {
+			err = a.preparePacketNetwork(ctx, c, d, record, true)
+		}
+		if err != nil {
+			a.emitLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+		}
+	}
+}
+
+// 运行中只重开转发通道，QEMU 按 reconnect-ms 重连，设备参数保持不变。
+func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d reims.VMDetail, selected packetbridge.Adapter, previous reims.NetworkRecord) error {
+	if previous.Corrupt {
+		return networkmsg.Error("record_invalid", nil)
+	}
+	if previous.Pending {
+		return networkmsg.Error("packet_pending", nil)
+	}
+	if err := requireExistingUnixNetwork(d); err != nil {
+		return err
+	}
+	sockPath := normalizeSocketPath(reims.PacketBridgeSocket(d.ExtraArgs))
+	port := reims.PacketBridgePort(d.ExtraArgs)
+	if sockPath == "" && port == 0 {
+		sockPath = normalizeSocketPath(previous.SocketPath)
+		port = previous.PacketPort
+	}
+	if sockPath == "" && port == 0 {
+		return networkmsg.Error("packet_pending", nil)
+	}
+	if err := packetbridge.CheckAdapter(selected.GUID, selected.Index); err != nil {
+		return err
+	}
+	mac, err := resolveVMNetworkMAC(ctx, c, d)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	q, err := qmp.Dial(ctx, "unix", qmp.SocketPath(d.Directory))
+	if err != nil {
+		return networkmsg.Error("link_refresh", err)
+	}
+	defer q.Close()
+	record := reims.NetworkRecord{
+		Version:            1,
+		Mode:               "bridge",
+		SocketPath:         sockPath,
+		PacketPort:         port,
+		UplinkGUID:         selected.GUID,
+		Pending:            true,
+		PreviousMode:       "bridge",
+		PreviousNetwork:    d.Network,
+		PreviousExtra:      d.ExtraArgs,
+		PreviousUplinkGUID: previous.UplinkGUID,
+	}
+	if err := reims.SaveNetworkRecord(d.Directory, record); err != nil {
+		return err
+	}
+	linkTouched := false
+	restored, err := runNetworkTransaction(networkTransaction{
+		prepareHost: func() error {
+			bridge, err := a.ensurePacketBridge(d, selected, mac, sockPath, port)
+			if err != nil {
+				return err
+			}
+			readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := bridge.WaitConnected(readyCtx); err != nil {
+				return networkmsg.Error("packet_reconnect", err)
+			}
+			linkTouched = true
+			if err := qmp.CycleLink(ctx, q, reims.PacketBridgeID, 2*time.Second); err != nil {
+				return networkmsg.Error("link_refresh", err)
+			}
+			return nil
+		},
+		commitConfig: func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return reims.SaveNetworkRecord(d.Directory, reims.NetworkRecord{
+				Version:    1,
+				Mode:       "bridge",
+				SocketPath: sockPath,
+				PacketPort: port,
+				UplinkGUID: selected.GUID,
+			})
+		},
+		rollbackConfig: func() error { return nil },
+		rollbackHost: networkRollback(ctx, func(recoveryCtx context.Context) error {
+			restoreErr := a.preparePacketNetwork(recoveryCtx, c, d, previous, true)
+			if linkTouched {
+				_ = q.Close()
+				restoreErr = errors.Join(restoreErr, qmp.RestoreLink(recoveryCtx, d.Directory, reims.PacketBridgeID))
+			}
+			return restoreErr
+		}),
+	})
+	if err != nil {
+		if restored {
+			return errors.Join(err, reims.SaveNetworkRecord(d.Directory, previous))
+		}
+		return err
+	}
+	a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.uplink_switched"))
+	return nil
+}
+
+// 单台网络事务只记录声明式意图并保持用户 extra_args 纯净；桥接 QEMU 参数在启动时通过参数账本注入。
+func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, mode string, selected packetbridge.Adapter, previous reims.NetworkRecord) error {
+	record := reims.NetworkRecord{
+		Version:            1,
+		Mode:               mode,
+		UplinkGUID:         previous.UplinkGUID,
+		Pending:            true,
+		PreviousMode:       d.NetworkMode,
+		PreviousNetwork:    d.Network,
+		PreviousExtra:      d.ExtraArgs,
+		PreviousUplinkGUID: previous.UplinkGUID,
+	}
+	if mode == "bridge" {
+		if err := a.ensureNpcap(ctx, c, d.Directory); err != nil {
+			return err
+		}
+		if err := packetbridge.CheckAdapter(selected.GUID, selected.Index); err != nil {
+			return err
+		}
+		if _, err := resolveVMNetworkMAC(ctx, c, d); err != nil {
+			return err
+		}
+		record.UplinkGUID = selected.GUID
+		record.SocketPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+	}
+	if err := reims.SaveNetworkRecord(d.Directory, record); err != nil {
+		return err
+	}
+	restoreRecord := func() error {
+		if previous.Version == 0 {
+			return reims.RemoveNetworkRecord(d.Directory)
+		}
+		return reims.SaveNetworkRecord(d.Directory, previous)
+	}
+	rollbackConfig := networkRollback(ctx, func(recoveryCtx context.Context) error {
+		return c.Set(recoveryCtx, reims.SetOpts{Name: d.Name, Network: &d.Network, ExtraArgs: &d.ExtraArgs}, io.Discard, io.Discard)
+	})
+	extra, err := reims.BuildNetworkExtra(d.ExtraArgs, "off")
+	if err != nil {
+		return errors.Join(err, restoreRecord())
+	}
+	network := mode == "nat"
+	verifyMode := mode
+	if mode == "bridge" {
+		verifyMode = "off"
+	}
+	restored, err := runNetworkTransaction(networkTransaction{
+		prepareHost: func() error {
+			a.stopPacketBridge(d.Name)
+			return nil
+		},
+		commitConfig: func() error {
+			if d.Network != network || extra != d.ExtraArgs {
+				if err := c.Set(ctx, reims.SetOpts{Name: d.Name, Network: &network, ExtraArgs: &extra}, io.Discard, io.Discard); err != nil {
+					return networkmsg.Error("config_save", err)
+				}
+			}
+			generated, err := c.CommandText(ctx, d.Name)
+			if err != nil {
+				return err
+			}
+			if err := reims.VerifyNetworkCommand(generated, verifyMode); err != nil {
+				return err
+			}
+			clearManagedNetworkLedger(d.Directory)
+			if mode == "bridge" {
+				return reims.SaveNetworkRecord(d.Directory, reims.NetworkRecord{
+					Version:    1,
+					Mode:       "bridge",
+					SocketPath: record.SocketPath,
+					UplinkGUID: selected.GUID,
+				})
+			}
+			return reims.RemoveNetworkRecord(d.Directory)
+		},
+		rollbackConfig: rollbackConfig,
+		rollbackHost:   func() error { return nil },
+	})
+	if err != nil {
+		if restored {
+			return errors.Join(err, restoreRecord())
+		}
+		return err
+	}
+	if mode != "bridge" {
+		a.mu.Lock()
+		srv := a.guestTools
+		a.mu.Unlock()
+		if srv != nil {
+			srv.StopManagementNetwork(d.Name)
+		}
+	}
+	a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+strings.ToLower(mode))))
 	return nil
 }

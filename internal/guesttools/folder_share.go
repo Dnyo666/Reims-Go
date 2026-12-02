@@ -15,7 +15,10 @@ import (
 
 const SharedFolderAgentVersion = 9
 const KeymapAgentVersion = 10
-const ClipboardReliabilityAgentVersion = 11
+const TimezoneAgentVersion = 11
+const HostDNSAgentVersion = 12
+const WindowDropAgentVersion = 13
+const ClipboardReliabilityAgentVersion = 14
 const CurrentAgentVersion = ClipboardReliabilityAgentVersion
 
 type SharedFolderConfig struct {

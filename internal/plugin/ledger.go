@@ -43,6 +43,8 @@ var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
 // AllowedHostEnvVars lists non-namespaced environment variables permitted in
 // builtin/plugin StartIntents.
 var AllowedHostEnvVars = map[string]bool{
+	"REIMS_GO_DROP_URL":            true,
+	"REIMS_GO_DROP_TOKEN":          true,
 	"REIMS_GO_INPUT_URL":           true,
 	"REIMS_GO_INPUT_TOKEN":         true,
 	"REIMS_VGPU_LOG":               true,
@@ -667,11 +669,31 @@ func tokensEqual(a, b []string) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		if a[i] != b[i] && unquoteShellToken(a[i]) != unquoteShellToken(b[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// reims-ctl can add shell quotes when it renders stored arguments. Compare
+// their contents without changing the original spelling of unowned tokens.
+func unquoteShellToken(token string) string {
+	if len(token) < 2 || token[0] != token[len(token)-1] {
+		return token
+	}
+	quote, value := token[0], token[1:len(token)-1]
+	switch quote {
+	case '\'':
+		if !strings.ContainsRune(value, '\'') {
+			return value
+		}
+	case '"':
+		if !strings.ContainsAny(value, "\\\"") {
+			return value
+		}
+	}
+	return token
 }
 
 // SplitShellTokens splits a QEMU extra-args string preserving quoted tokens.

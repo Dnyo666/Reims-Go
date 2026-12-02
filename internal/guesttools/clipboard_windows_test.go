@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -84,28 +85,66 @@ func TestWindowsClipboardSnapshotFormats(t *testing.T) {
 	if _, ok := ValidatePNG(oversizedPNG); ok {
 		t.Fatal("ValidatePNG accepted a PNG above the pixel limit")
 	}
+	const pngFormat = 0xc000
+	const initialSeq = 15
 	for _, tc := range []struct {
-		name string
-		snap clipboardSnapshot
-		want ClipPayload
+		name        string
+		fixture     clipboardSnapshot
+		want        ClipPayload
+		wantFormats []uintptr
+		wantOpens   int
+		replace     bool
 	}{
 		{"text first", clipboardSnapshot{text: []uint16{'x', 0}, png: origPNG, kind: ClipText},
-			ClipPayload{Kind: ClipText, Data: []byte("x")}},
-		{"empty text does not hide PNG", clipboardSnapshot{text: []uint16{0}, png: append(bytes.Clone(origPNG), 0, 0)},
-			ClipPayload{Kind: ClipPNG, Data: origPNG}},
+			ClipPayload{Kind: ClipText, Data: []byte("x")}, nil, 1, false},
+		{"valid PNG skips DIB", clipboardSnapshot{text: []uint16{0}, png: append(bytes.Clone(origPNG), 0, 0), dib: dib},
+			ClipPayload{Kind: ClipPNG, Data: origPNG}, []uintptr{pngFormat}, 1, false},
+		{"DIB without PNG", clipboardSnapshot{dib: dib},
+			ClipPayload{Kind: ClipPNG, Data: dibPNG}, []uintptr{cfDIB}, 1, false},
 		{"bad PNG falls back to DIB", clipboardSnapshot{png: origPNG[:len(origPNG)-2], dib: dib},
-			ClipPayload{Kind: ClipPNG, Data: dibPNG}},
+			ClipPayload{Kind: ClipPNG, Data: dibPNG}, []uintptr{pngFormat, cfDIB}, 2, false},
 		{"undecodable PNG pixels fall back to DIB", clipboardSnapshot{png: badPixels, dib: dib},
-			ClipPayload{Kind: ClipPNG, Data: dibPNG}},
+			ClipPayload{Kind: ClipPNG, Data: dibPNG}, []uintptr{pngFormat, cfDIB}, 2, false},
 		{"oversized PNG falls back to DIB", clipboardSnapshot{png: oversizedPNG, dib: dib},
-			ClipPayload{Kind: ClipPNG, Data: dibPNG}},
+			ClipPayload{Kind: ClipPNG, Data: dibPNG}, []uintptr{pngFormat, cfDIB}, 2, false},
+		{"replacement clipboard is not used as fallback", clipboardSnapshot{png: badPixels, dib: dib},
+			ClipPayload{Kind: ClipEmpty}, []uintptr{pngFormat}, 2, true},
 		{"empty text is representable", clipboardSnapshot{text: []uint16{0}, kind: ClipText},
-			ClipPayload{Kind: ClipText}},
+			ClipPayload{Kind: ClipText}, nil, 1, false},
 		{"unusable image is skipped", clipboardSnapshot{dib: []byte{1, 2}},
-			ClipPayload{Kind: ClipEmpty}},
+			ClipPayload{Kind: ClipEmpty}, []uintptr{cfDIB}, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.snap.payload()
+			var formats []uintptr
+			opens := 0
+			seq := uint32(initialSeq)
+			images := map[uintptr][]byte{pngFormat: tc.fixture.png, cfDIB: tc.fixture.dib}
+			reader := clipboardSnapshotReader{
+				withClipboard: func(read func() error) error {
+					opens++
+					if opens == 2 && tc.replace {
+						seq++
+					}
+					return read()
+				},
+				sequence: func() uint32 { return seq },
+				available: func(format uintptr) bool {
+					return (format == cfUnicodeText && tc.fixture.text != nil) || images[format] != nil
+				},
+				readText: func() ([]uint16, error) { return tc.fixture.text, nil },
+				readImage: func(format uintptr, _ int) ([]byte, bool, error) {
+					formats = append(formats, format)
+					return images[format], false, nil
+				},
+			}
+			snap, snapSeq, err := reader.read(true, pngFormat)
+			if err != nil || snapSeq != initialSeq || snap.imageReadFailed != tc.replace {
+				t.Fatalf("snapshot sequence %d, image read failed %t, error %v", snapSeq, snap.imageReadFailed, err)
+			}
+			if opens != tc.wantOpens || !slices.Equal(formats, tc.wantFormats) {
+				t.Fatalf("opened %d times and read formats %v, want %d and %v", opens, formats, tc.wantOpens, tc.wantFormats)
+			}
+			got := snap.payload()
 			if got.Kind != tc.want.Kind || !bytes.Equal(got.Data, tc.want.Data) {
 				t.Fatalf("got %s (%d bytes), want %s (%d bytes)", got.Kind, len(got.Data), tc.want.Kind, len(tc.want.Data))
 			}

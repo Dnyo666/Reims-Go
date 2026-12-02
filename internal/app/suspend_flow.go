@@ -59,6 +59,7 @@ func (a *App) SuspendVMWithDriver(driverID, name string) error {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
 		stopVMMonitor(ref.Name)
+		a.stopPacketBridge(ref.Name)
 	}
 	if gt != nil {
 		gt.UnregisterVM(key)
@@ -108,9 +109,11 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 		a.cancelRebootWatcherKey(key)
 		epoch = a.vmDeleteEpoch(ref.Name)
 		active, rerr := rt.ResolveActive(&cfgCopy)
-		unicodeInput := rerr == nil && active != nil && active.Manifest.HasCapability("win32-unicode-input")
-		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput)
-		if len(extraEnv) > 0 {
+		hasRuntime := rerr == nil && active != nil
+		unicodeInput := hasRuntime && active.Manifest.HasCapability("win32-unicode-input")
+		windowDrop := hasRuntime && active.Manifest.HasCapability("window-file-drop")
+		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput, windowDrop)
+		if unicodeInput && len(extraEnv) > 0 {
 			a.syncKeymapRules()
 		}
 	}
@@ -144,7 +147,7 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	return nil
 }
 
-func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeInput bool) ([]string, *guesttools.Server, uint64) {
+func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeInput, windowDrop bool) ([]string, *guesttools.Server, uint64) {
 	ref := vm.Ref()
 	unlock := a.lockGuestToolsVM(ref.Name)
 	defer unlock()
@@ -171,10 +174,11 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 	oldName := cfg.VMName
 	cfg.VMName = ref.Name
 	oldDir := cfg.SharedDir
-	if unicodeInput || cfg.SharedDir == "" {
+	windowBridge := unicodeInput || windowDrop
+	if windowBridge || cfg.SharedDir == "" {
 		cfg.SharedDir = a.vmSharedDir(ref.Name)
 	}
-	if cfg.Port != port || (unicodeInput && (oldName != cfg.VMName || oldDir != cfg.SharedDir)) {
+	if cfg.Port != port || (windowBridge && (oldName != cfg.VMName || oldDir != cfg.SharedDir)) {
 		cfg.Port = port
 		if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
 			a.emitLog(ref.Name, "Warning: could not save Guest Tools config: "+err.Error())
@@ -192,14 +196,23 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 		newRegistration = srv
 		newRegGen = srv.RegistrationGen(ref.Key())
 	}
-	if !unicodeInput {
-		return nil, newRegistration, newRegGen
+	var env []string
+	if unicodeInput {
+		srv.SetKeymapCarrier(ref.Name, false)
+		env = append(env,
+			fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
+			"REIMS_GO_INPUT_TOKEN="+cfg.Token,
+		)
 	}
-	srv.SetKeymapCarrier(ref.Name, false)
-	return []string{
-		fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
-		"REIMS_GO_INPUT_TOKEN=" + cfg.Token,
-	}, newRegistration, newRegGen
+	if windowDrop {
+		if token := srv.HostDropToken(ref.DriverID, ref.Name); token != "" {
+			env = append(env,
+				fmt.Sprintf("REIMS_GO_DROP_URL=http://127.0.0.1:%d/v1/host-drop", port),
+				"REIMS_GO_DROP_TOKEN="+token,
+			)
+		}
+	}
+	return env, newRegistration, newRegGen
 }
 
 // DiscardSuspend deletes a stopped VM's saved execution state.
