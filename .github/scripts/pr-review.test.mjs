@@ -9,6 +9,7 @@ import {
   reviewSummary,
   selectDiffs,
   shouldSkipAutoReview,
+  waitForCI,
 } from "./pr-review.mjs";
 
 test("hasSkipCIToken recognizes standard skip tokens case-insensitively", () => {
@@ -125,38 +126,88 @@ test("extractPreviousReview returns latest bot review with stripped marker and c
   assert.deepEqual(prev.changedFilesSincePreviousReview, ["internal/app/a.go"]);
 });
 
-test("reviewSummary overrides merge recommendation on conflicts or missing CI", () => {
-  const assessment = {
-    value: "good",
-    upgrade: "safe",
-    ui: "ok",
-    implementation: "clean",
-    decision: "merge",
-    reason: "looks ready",
-    pending_checks: [],
+const mergeAssessment = {
+  value: "Adds a needed feature", upgrade: "", ui: "", implementation: "", decision: "merge",
+  reason: "The change is ready", pending_checks: [],
+};
+const passingCI = { status: "completed", conclusion: "success", steps: [{ name: "CI tests", conclusion: "success" }] };
+const fullReview = { mergeable: true, incomplete: false, hasFindings: false, locations: new Map() };
+
+test("the final CI refresh does one lookup and can pick up a passing rerun", async () => {
+  const pull = {
+    base: { ref: "main", repo: { default_branch: "main" } },
+    head: { sha: "head", ref: "feature", repo: { full_name: "fork/Reims-Go" } },
   };
-  const conflictText = reviewSummary(chinese, assessment, { status: "completed", conclusion: "success", steps: [{ name: "CI tests", conclusion: "success" }] }, false, false, false);
-  assert.match(conflictText, /修改后再审/);
-  const noCIText = reviewSummary(chinese, assessment, { status: "unavailable" }, false, false, true);
-  assert.match(noCIText, /待实测后再决定/);
+  const run = { id: 100, run_attempt: 2, head_sha: "head", head_branch: "feature", head_repository: pull.head.repo, pull_requests: [] };
+  let calls = 0;
+  const queued = await waitForCI(async () => {
+    calls++;
+    return { data: { workflow_runs: [{ ...run, status: "queued" }] } };
+  }, "/repos/test/Reims-Go", pull, 42, { wait: false });
+  assert.equal(queued.status, "queued");
+  assert.equal(calls, 1);
+
+  const passed = await waitForCI(async (route) => route.endsWith("/100/attempts/2/jobs")
+    ? { data: { jobs: [{ name: "verify", conclusion: "success", steps: passingCI.steps }] } }
+    : { data: { workflow_runs: [{ ...run, status: "completed", conclusion: "success" }] } },
+  "/repos/test/Reims-Go", pull, 42, { wait: false });
+  assert.equal(passed.conclusion, "success");
+  assert.equal(passed.attempt, 2);
+  assert.match(reviewSummary(chinese, mergeAssessment, passed, fullReview), /可以合并/);
+});
+
+test("reviewSummary distinguishes CI awaiting action, waiting and failure", () => {
+  const approval = reviewSummary(chinese, mergeAssessment, { status: "completed", conclusion: "action_required", id: 1 }, fullReview);
+  assert.match(approval, /CI 需要人工处理/);
+  assert.match(approval, /代码未见阻塞，等待 CI/);
+  assert.doesNotMatch(approval, /失败|必做实测|先验证关键场景/);
+
+  for (const ci of [{ status: "unavailable" }, { status: "queued", id: 1 }, { status: "completed", conclusion: "cancelled", id: 1 }]) {
+    const waiting = reviewSummary(chinese, mergeAssessment, ci, fullReview);
+    assert.match(waiting, /代码未见阻塞，等待 CI/);
+    assert.doesNotMatch(waiting, /修改后再审|先验证关键场景/);
+  }
+  const failed = reviewSummary(chinese, mergeAssessment, { ...passingCI, conclusion: "failure" }, fullReview);
+  assert.match(failed, /修改后再审/);
+  assert.match(failed, /处理 CI 失败项/);
 });
 
 test("reviewSummary only recommends fixes for verified findings or CI failures and omits empty sections", () => {
-  const assessment = {
-    value: "Adds a needed feature", upgrade: "", ui: "", implementation: "", decision: "changes",
-    reason: "Refactor the redundant guard", pending_checks: [],
-  };
-  const ci = { status: "completed", conclusion: "success", steps: [{ name: "CI tests", conclusion: "success" }] };
-  const clean = reviewSummary(chinese, assessment, ci, false, false, true);
-  assert.match(clean, /待实测后再决定/);
+  const assessment = { ...mergeAssessment, decision: "changes", reason: "Refactor the redundant guard" };
+  const clean = reviewSummary(chinese, assessment, passingCI, fullReview);
+  assert.match(clean, /可以合并/);
   assert.doesNotMatch(clean, /修改后再审/);
   assert.doesNotMatch(clean, /Refactor|界面规范与风格|实现精简与重复逻辑/);
 
-  const issue = reviewSummary(chinese, { ...assessment, decision: "merge" }, ci, false, false, true, true);
+  const issue = reviewSummary(chinese, mergeAssessment, passingCI, { ...fullReview, hasFindings: true });
   assert.match(issue, /修改后再审/);
   assert.match(issue, /实质问题/);
 
-  const failed = reviewSummary(chinese, assessment, { ...ci, conclusion: "failure" }, false, false, true);
-  assert.match(failed, /修改后再审/);
-  assert.doesNotMatch(failed, /Refactor/);
+  const conflict = reviewSummary(chinese, mergeAssessment, passingCI, { ...fullReview, mergeable: false });
+  assert.match(conflict, /修改后再审.*合并冲突/);
+  const partial = reviewSummary(chinese, mergeAssessment, passingCI, { ...fullReview, incomplete: true });
+  assert.match(partial, /先审完剩余改动/);
+  assert.doesNotMatch(partial, /先验证关键场景/);
+});
+
+test("reviewSummary reserves pre-merge manual checks for supported risks in changed code", () => {
+  const context = { ...fullReview, locations: new Map([["disk.go", diffAnchors("@@ -1 +1,2 @@\n existing guard\n+replaceDisk()")]]) };
+  const disk = {
+    path: "disk.go", evidence: { side: "RIGHT", line: 2, text: "replaceDisk()" }, impact: "data",
+    scenario: "Force a host write failure and verify the old disk reopens.", consequence: "Data becomes inaccessible after a failed rollback.",
+  };
+  const assessment = { ...mergeAssessment, decision: "verify", reason: "Retest everything", pending_checks: [
+    "Re-run CI and check small-window styling.",
+    { ...disk, impact: "style", scenario: "Check label width." },
+    { ...disk, path: "unknown.go", scenario: "Unrelated host test." },
+    { ...disk, evidence: { side: "RIGHT", line: 1, text: "existing guard" }, scenario: "Verify an unchanged guard." },
+  ] };
+  const clear = reviewSummary(chinese, assessment, passingCI, context);
+  assert.match(clear, /可以合并/);
+  assert.doesNotMatch(clear, /合并前必做实测|先验证关键场景|Retest everything/);
+  const blocked = reviewSummary(chinese, { ...assessment, pending_checks: [...assessment.pending_checks, disk] }, passingCI, context);
+  assert.match(blocked, /合并前必做实测/);
+  assert.match(blocked, /Force a host write failure.*Data becomes inaccessible/);
+  assert.match(blocked, /先验证关键场景/);
+  assert.doesNotMatch(blocked, /Re-run CI|label width|Unrelated host test|unchanged guard/);
 });
