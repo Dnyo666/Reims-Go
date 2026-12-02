@@ -64,13 +64,21 @@ Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 V
 
 每个公开的稳定契约项在发布时均具备宿主实现与契约测试；尚未实现的预留项在契约文件中标记为 `experimental`，清单校验予以放行但 `reims-go plugin doctor` 会给出实验性提示，正式版市场插件不得依赖实验项。主版本内只做向后兼容的可选扩展，插件在握手阶段根据宿主下发的 `features` 特性列表按需降级，未知清单字段忽略并提示。
 
-当前插件契约为 `pluginApi 1.2.0`，界面契约为 `uiApi 2.1.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `pasteCombo`、`keymap` 声明客体的粘贴组合键与键位映射。`consoleEndpoint` 属于预留项：清单校验接受它，体检会提示其为实验性，宿主也不在特性列表中宣告它。
+当前插件契约为 `pluginApi 1.2.0`，界面契约为 `uiApi 2.1.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `consoleEndpoint`、`pasteCombo`、`keymap` 声明控制台接入方式、客体粘贴组合键与键位映射。`driver.console`、`host.secret.materialize`、`host.download` 与 `host.elevate.request` 均已进入稳定契约，并在 Sidecar 握手特性列表中宣告。
 
 ## 客体驱动的 Sidecar 协议
 
 快照、克隆与磁盘扩容压缩只在清单声明了 `snapshot`、`cow_clone` 与 `resize` 能力时才会被宿主调用，未声明的能力不会出现在界面上，宿主侧同样拒绝调用。日志读取与阶段查询对所有驱动开放。
 
 Sidecar 可通过宿主接口请求为指定虚拟机拉起进程，宿主以「驱动标识加实例名」记录归属，并把进程放入该虚拟机专属的作业对象。托管型驱动用状态上报接口推送生命周期状态、就绪状态、阶段、客体系统与访问入口。宿主只接受驱动对自己名下虚拟机的上报，并校验入口字段，不合规的上报被整体拒绝。
+
+客体驱动可在清单中将 `consoleEndpoint` 设为 `driver`，并通过 `driver/console.screenshot`、`driver/console.pointer`、`driver/console.key` 与 `driver/console.type` 提供控制台能力。宿主统一控制台路由按驱动声明和虚拟机能力决定走 QMP 代理或驱动控制台，使缩略图、截屏、键入与代理控制共用同一套入口。
+
+客体驱动可通过 `host/secret.materialize` 委托宿主把受 Windows DPAPI 保护的敏感设置按模板（支持原样、XML 转义与 Base64 UTF-16LE）写入虚拟机目录内仅当前用户可读的文件。插件本身不接触明文，审计日志只记录设置名与字节长度；宿主持久化记录已物化路径，在插件调用 `host/secret.discard` 或用户删除虚拟机时先覆写清零再删除文件。
+
+插件可通过 `host/download.start` 与 `host/download.cancel` 委托宿主执行受 `net:<origin>` 权限约束的后台下载。宿主只放行已声明来源的 HTTPS 地址（测试用回环地址除外），校验哈希与重定向安全，禁止 HTTPS 降级为明文 HTTP 以及指向本机或私网地址的重定向，并限制落盘目录位于插件私有数据目录或该驱动声明的虚拟机根目录内。下载进度同步到桌面任务栏与 Sidecar 的 `download/progress` 通知；存在进行中的下载时，关闭主窗口会先弹出确认提示。
+
+客体驱动可通过 `host/elevate.request` 请求白名单内的 Windows 系统功能配置，当前仅支持启用 Hyper-V、将当前账户加入 Hyper-V Administrators 组与启用 Windows Sandbox。宿主先唤起主窗口并展示默认聚焦取消按钮的确认对话框，明确告知请求插件来源、操作内容、权限范围以及后续需要手动重启或重新登录，确认后才通过主程序内置的隐藏提权子命令拉起 Windows UAC。提权操作在无桌面窗口时直接拒绝，且绝不自动重启系统。
 
 客体系统信息为结构化对象，`family` 取 `macos`、`linux`、`windows` 或 `android`，可附带发行版、版本与架构。界面据此显示客体图标，并在列表项与详情页上写入 `data-guest-family` 属性，供主题按客体类型定制外观。
 

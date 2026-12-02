@@ -2,6 +2,6 @@
   "group": "new",
   "order": 0,
   "authors": ["icaruszezen"],
-  "zh": "客体驱动可由自带管理层运行虚拟机，并向宿主上报状态、就绪情况、所处阶段和访问入口（SSH、WSL、远程桌面、Hyper-V 连接、ADB）。宿主为驱动拉起的每台虚拟机建立独立进程树，用于退出检测、窗口控制和绑核。插件契约升级为 `pluginApi 1.1` 和 `uiApi 2.1`，并公开 `pkg/drivertest` 契约测试套件（[#74](https://github.com/Nwflower/Reims-Go/issues/74)）。",
-  "en": "Guest drivers can run VMs in their own management layer and report state, readiness, phase, and access endpoints (SSH, WSL, remote desktop, Hyper-V connect, ADB) to the host. The host gives each VM it spawns for a driver its own process tree for exit detection, window control, and CPU affinity. The plugin contracts move to `pluginApi 1.1` and `uiApi 2.1`, and the `pkg/drivertest` contract suite is public ([#74](https://github.com/Nwflower/Reims-Go/issues/74))."
+  "zh": "完整支持非 macOS 客体驱动宿主前置能力。客体驱动可按托管或进程树方式运行虚拟机，并上报状态、就绪情况、阶段、客体系统与访问入口；宿主新增统一控制台路由（支持 `driver/console.*`）、受 DPAPI 保护的虚拟机密钥物化与自动清理、受来源与重定向约束的后台代下载及关闭确认，以及基于内置隐藏提权子命令与桌面确认弹窗的白名单受控提权。插件契约升级为 `pluginApi 1.2` 和 `uiApi 2.1`，并公开 `pkg/drivertest` 契约测试套件（[#74](https://github.com/Nwflower/Reims-Go/issues/74)）。",
+  "en": "Complete host prerequisites for non-macOS guest drivers. Drivers can run VMs as hosted or process-tree instances and report state, readiness, phase, guest OS, and access endpoints; the host adds a unified console router (supporting `driver/console.*`), DPAPI-backed secret materialization with automatic cleanup, origin- and redirect-guarded host downloads with close confirmation, and whitelisted elevation via an embedded subcommand behind a host confirmation dialog and Windows UAC. The plugin contracts move to `pluginApi 1.2` and `uiApi 2.1`, and `pkg/drivertest` is public ([#74](https://github.com/Nwflower/Reims-Go/issues/74))."
 }
