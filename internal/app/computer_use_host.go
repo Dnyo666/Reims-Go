@@ -612,12 +612,11 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	preview, err := thumb.LoadPreview(path, format, computerUsePreviewWidth)
+	// A blank frame is a normal screen state during boot, login and display
+	// switches. Return it with a flag so pollers can keep waiting through it.
+	preview, blank, err := thumb.LoadPreviewFrame(path, format, computerUsePreviewWidth)
 	if err != nil {
 		return nil, err
-	}
-	if preview == nil {
-		return nil, errors.New("VM screen is blank")
 	}
 	encoded, err := thumb.JPEG(preview, 84)
 	if err != nil {
@@ -630,6 +629,7 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 		"height":        bounds.Dy(),
 		"source_width":  sourceSize.X,
 		"source_height": sourceSize.Y,
+		"blank":         blank,
 		"data":          base64.StdEncoding.EncodeToString(encoded),
 	}, nil
 }
