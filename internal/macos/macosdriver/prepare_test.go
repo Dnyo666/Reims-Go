@@ -31,7 +31,7 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 	rep := host.Report{NeedsColdRebootWorkaround: true}
 	root := cfg.DataRoot
 	tools := reims.MergeGuestToolsArgs("-cpu host", "tools.img")
-	management, err := reims.GuestToolsNetworkArgs(root, 12001, 12002)
+	management, err := reims.GuestToolsNetworkUnixArgs(root, "out.sock", "in.sock")
 	if err != nil {
 		t.Fatal(err)
 	}

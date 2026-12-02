@@ -51,18 +51,3 @@ func GuestToolsNetworkUnixArgs(vmDir, outSock, inSock string) ([]string, error) 
 		"-object", "filter-redirector,id=reimstools-filter,netdev=reimstools-net,queue=tx,outdev=reimstools-out,indev=reimstools-in",
 	}, nil
 }
-
-// GuestToolsNetworkArgs 保留兼容旧版回环 TCP 管理通道参数构造。
-func GuestToolsNetworkArgs(vmDir string, outPort, inPort int) ([]string, error) {
-	if vmDir == "" || outPort <= 0 || outPort > 65535 || inPort <= 0 || inPort > 65535 || outPort == inPort {
-		return nil, networkError("management_ports", nil)
-	}
-	mac := managementNICMAC(vmDir)
-	return []string{
-		"-netdev", "user,id=reimstools-net,ipv6=off",
-		"-device", "virtio-net-pci,id=reimstools-nic,netdev=reimstools-net,mac=" + mac,
-		"-chardev", fmt.Sprintf("socket,id=reimstools-out,host=127.0.0.1,port=%d,reconnect-ms=1000", outPort),
-		"-chardev", fmt.Sprintf("socket,id=reimstools-in,host=127.0.0.1,port=%d,reconnect-ms=1000", inPort),
-		"-object", "filter-redirector,id=reimstools-filter,netdev=reimstools-net,queue=tx,outdev=reimstools-out,indev=reimstools-in",
-	}, nil
-}

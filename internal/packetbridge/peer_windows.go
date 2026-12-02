@@ -4,13 +4,11 @@ package packetbridge
 
 import (
 	"context"
-	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -18,14 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var getExtendedTCPTable = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
-
-const (
-	tcpTableOwnerPIDAll  = 5
-	tcpStateEstablished  = 5
-	tcpOwnerRowSize      = 24
-	sioAFUnixGetPeerPID  = 0x58000100 // afunix.h: _WSAIOR(IOC_VENDOR, 256)
-)
+const sioAFUnixGetPeerPID = 0x58000100 // afunix.h: _WSAIOR(IOC_VENDOR, 256)
 
 // unixPeerPID 通过 Windows SIO_AF_UNIX_GETPEERPID 单次系统调用查询 AF_UNIX 对端 PID。
 func unixPeerPID(conn *net.UnixConn) (uint32, error) {
@@ -60,57 +51,18 @@ func unixPeerPID(conn *net.UnixConn) (uint32, error) {
 	return uint32(pid), nil
 }
 
-// tcpPeerPID 按客户端方向的完整四元组查询所属进程，不能使用监听端的 PID。
-func tcpPeerPID(conn net.Conn) (uint32, error) {
-	local, lok := conn.LocalAddr().(*net.TCPAddr)
-	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if !lok || !rok || !local.IP.IsLoopback() || !remote.IP.IsLoopback() {
-		return 0, networkmsg.Error("packet_peer", nil)
-	}
-	var size uint32 = 16 << 10
-	for attempt := 0; attempt < 4; attempt++ {
-		if size < 4 || size > 16<<20 {
-			break
-		}
-		buf := make([]byte, size)
-		code, _, _ := getExtendedTCPTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, windows.AF_INET, tcpTableOwnerPIDAll, 0)
-		if code == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
-			continue
-		}
-		if code != 0 {
-			return 0, syscall.Errno(code)
-		}
-		count := int(binary.LittleEndian.Uint32(buf[:4]))
-		if count > (len(buf)-4)/tcpOwnerRowSize {
-			break
-		}
-		for i := 0; i < count; i++ {
-			row := buf[4+i*tcpOwnerRowSize : 4+(i+1)*tcpOwnerRowSize]
-			if binary.LittleEndian.Uint32(row[:4]) == tcpStateEstablished &&
-				net.IP(row[4:8]).Equal(remote.IP) && int(binary.BigEndian.Uint16(row[8:10])) == remote.Port &&
-				net.IP(row[12:16]).Equal(local.IP) && int(binary.BigEndian.Uint16(row[16:18])) == local.Port {
-				return binary.LittleEndian.Uint32(row[20:24]), nil
-			}
-		}
-		break
-	}
-	return 0, networkmsg.Error("packet_peer", nil)
-}
-
-func connPeerPID(conn net.Conn) (uint32, error) {
-	if uc, ok := conn.(*net.UnixConn); ok {
-		return unixPeerPID(uc)
-	}
-	return tcpPeerPID(conn)
-}
-
-// AuthorizeQEMUPeer 核对本地 AF_UNIX 或回环 TCP 对端 PID、QEMU 可执行文件以及目标 VM 的 qemu.pid。
+// AuthorizeQEMUPeer 仅接受 AF_UNIX，并核对对端 PID、QEMU 可执行文件以及目标 VM 的 qemu.pid。
 // 主桥接通道与 Guest Tools 管理网卡中继共用同一套身份鉴权。
 func AuthorizeQEMUPeer(ctx context.Context, conn net.Conn, vmDir, qemuPath string) error {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		// SLIRP 发起的回环 TCP 连接也属于 QEMU 进程，不能通过 PID 区分客体流量。
+		return networkmsg.Error("legacy_transport", nil)
+	}
 	if vmDir == "" || qemuPath == "" {
 		return networkmsg.Error("packet_peer", nil)
 	}
-	pid, err := connPeerPID(conn)
+	pid, err := unixPeerPID(uc)
 	if err != nil || pid == 0 {
 		return networkmsg.Error("packet_peer", err)
 	}

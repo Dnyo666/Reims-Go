@@ -3,7 +3,6 @@ package guesttools
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -20,7 +19,7 @@ const maxEarlyManagementFrames = 32
 type managementPeerAuth func(ctx context.Context, conn net.Conn, vmDir, qemuPath string) error
 
 // managementRelay 只过滤独立管理网卡的 DHCP 响应，桥接主网卡不经过此通道。
-// 与主桥接通道执行同等级的对端身份鉴权（AF_UNIX SIO_AF_UNIX_GETPEERPID / TCP 四元组 PID + QEMU 路径 + qemu.pid）。
+// 与主桥接通道执行同等级的对端身份鉴权（AF_UNIX 对端 PID + QEMU 路径 + qemu.pid）。
 type managementRelay struct {
 	out, in         net.Listener
 	outSock, inSock string
@@ -38,25 +37,24 @@ type managementRelay struct {
 }
 
 func listenManagementEndpoint(sockPath string, port int) (net.Listener, string, int, error) {
-	if sockPath != "" {
-		if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
-			return nil, "", 0, err
-		}
-		_ = os.Remove(sockPath)
-		l, err := net.Listen("unix", sockPath)
-		if err != nil {
-			return nil, "", 0, err
-		}
-		return l, sockPath, 0, nil
+	if err := packetbridge.RequireUnixEndpoint(sockPath, port); err != nil {
+		return nil, "", 0, err
 	}
-	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+		return nil, "", 0, err
+	}
+	_ = os.Remove(sockPath)
+	l, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, "", 0, err
 	}
-	return l, "", l.Addr().(*net.TCPAddr).Port, nil
+	return l, sockPath, 0, nil
 }
 
 func newManagementRelay(outSock, inSock string, outPort, inPort int, vmDir, qemuPath string, authFn managementPeerAuth) (*managementRelay, error) {
+	if err := requireUnixManagement(outSock, inSock, outPort, inPort); err != nil {
+		return nil, err
+	}
 	if authFn == nil {
 		authFn = packetbridge.AuthorizeQEMUPeer
 	}
@@ -70,9 +68,6 @@ func newManagementRelay(outSock, inSock string, outPort, inPort int, vmDir, qemu
 	in, gotInSock, gotInPort, err := listenManagementEndpoint(inSock, inPort)
 	if err != nil {
 		_ = out.Close()
-		if gotOutSock != "" {
-			_ = os.Remove(gotOutSock)
-		}
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -327,16 +322,27 @@ func (r *managementRelay) matches(cfg VMConfig) bool {
 	if r.vmDir != cfg.VMDir || r.qemuPath != cfg.QEMUPath {
 		return false
 	}
-	if cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" {
-		return r.outSock == cfg.ManagementOutSock && r.inSock == cfg.ManagementInSock
-	}
-	return r.outSock == "" && r.inSock == "" &&
-		(cfg.ManagementOutPort == 0 || r.outPort == cfg.ManagementOutPort) &&
-		(cfg.ManagementInPort == 0 || r.inPort == cfg.ManagementInPort)
+	return r.outSock == cfg.ManagementOutSock && r.inSock == cfg.ManagementInSock
 }
 
-// EnsureManagementNetwork 建立或复用带对端鉴权的管理网卡中继（优先 AF_UNIX，兼容旧版挂起 TCP 端口）。
+func requireUnixManagement(outSock, inSock string, outPort, inPort int) error {
+	if err := packetbridge.RequireUnixEndpoint(outSock, outPort); err != nil {
+		return err
+	}
+	if err := packetbridge.RequireUnixEndpoint(inSock, inPort); err != nil {
+		return err
+	}
+	if outSock == inSock {
+		return networkmsg.Error("management_ports", nil)
+	}
+	return nil
+}
+
+// EnsureManagementNetwork 仅建立或复用带对端鉴权的 AF_UNIX 管理网卡中继。
 func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
+	if err := requireUnixManagement(cfg.ManagementOutSock, cfg.ManagementInSock, cfg.ManagementOutPort, cfg.ManagementInPort); err != nil {
+		return cfg, err
+	}
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
 	s.mu.Lock()
 	defer s.mu.Unlock()

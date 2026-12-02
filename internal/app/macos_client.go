@@ -182,6 +182,9 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 
 // 恢复挂起虚拟机仅重开已保存的宿主通道，不修改封存的设备参数。
 func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d reims.VMDetail, record reims.NetworkRecord) error {
+	if err := requireExistingUnixNetwork(d); err != nil {
+		return err
+	}
 	if err := a.preparePacketNetwork(ctx, c, d, record, true); err != nil {
 		return err
 	}
@@ -199,6 +202,27 @@ func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d r
 		}
 		validated, _ := a.validatedShareConfig(cfg)
 		srv.RegisterVM(validated)
+	}
+	return nil
+}
+
+// 旧挂起参数不能原地改写；先拒绝全部旧端点，避免只恢复了一半通道。
+func requireExistingUnixNetwork(d reims.VMDetail) error {
+	if err := reims.RequireUnixNetworkTransports(d.ExtraArgs); err != nil {
+		return err
+	}
+	if err := packetbridge.RequireUnixEndpoint(reims.PacketBridgeSocket(d.ExtraArgs), reims.PacketBridgePort(d.ExtraArgs)); err != nil {
+		return err
+	}
+	cfg, ok, err := guesttools.ReadVMConfigStrict(d.Directory)
+	if err != nil {
+		return networkmsg.Error("management_channel", err)
+	}
+	if ok && (cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" || cfg.ManagementOutPort != 0 || cfg.ManagementInPort != 0) {
+		if err := packetbridge.RequireUnixEndpoint(cfg.ManagementOutSock, cfg.ManagementOutPort); err != nil {
+			return err
+		}
+		return packetbridge.RequireUnixEndpoint(cfg.ManagementInSock, cfg.ManagementInPort)
 	}
 	return nil
 }

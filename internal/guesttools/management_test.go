@@ -7,13 +7,61 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
+
+func TestManagementRejectsLegacyBeforeOpeningOrReplacingEndpoints(t *testing.T) {
+	dir := socketdir.New(t)
+	out, in := filepath.Join(dir, "out.sock"), filepath.Join(dir, "in.sock")
+	srv := NewTransportServer(nil)
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	cfg := VMConfig{VMName: "test", VMDir: dir, QEMUPath: "unused", ManagementOutSock: out, ManagementInSock: in}
+	if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
+		t.Fatal(err)
+	}
+	existing := srv.management[vmRegistryKey(cfg.DriverID, cfg.VMName)]
+	for _, tc := range []struct {
+		outSock, inSock string
+		outPort, inPort int
+	}{
+		{"", "", 12001, 12002},
+		{out, in, 0, 12002},
+		{out, "", 0, 0},
+		{"", in, 0, 0},
+	} {
+		bad := cfg
+		bad.ManagementOutSock, bad.ManagementInSock = tc.outSock, tc.inSock
+		bad.ManagementOutPort, bad.ManagementInPort = tc.outPort, tc.inPort
+		for _, open := range []func() error{
+			func() error { _, err := srv.EnsureManagementNetwork(bad); return err },
+			func() error {
+				_, err := newManagementRelay(tc.outSock, tc.inSock, tc.outPort, tc.inPort, dir, "unused", nil)
+				return err
+			},
+		} {
+			err := open()
+			coded, ok := err.(*i18n.CodedError)
+			if !ok || coded.Code != "E_NETWORK_LEGACY_TRANSPORT" {
+				t.Fatalf("旧通道未被前置检查拒绝: %v", err)
+			}
+			if srv.management[vmRegistryKey(cfg.DriverID, cfg.VMName)] != existing {
+				t.Fatal("非法配置替换了现有中继")
+			}
+			for _, path := range []string{out, in} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("非法配置破坏了已有端点: %v", err)
+				}
+			}
+		}
+	}
+}
 
 func buildTestDHCPFrame(opts []byte) []byte {
 	dhcpLen := 240 + len(opts)

@@ -26,6 +26,7 @@ type pcapProcs struct {
 	setFilter    *windows.Proc
 	freeCode     *windows.Proc
 	setNonblock  *windows.Proc
+	setMode      *windows.Proc
 	getEvent     *windows.Proc
 	nextEx       *windows.Proc
 	sendPacket   *windows.Proc
@@ -35,6 +36,7 @@ type pcapProcs struct {
 type capture struct {
 	procs         *pcapProcs
 	handle        uintptr
+	hostHandle    uintptr
 	event         windows.Handle
 	closeEvent    windows.Handle
 	mu            sync.Mutex
@@ -78,6 +80,7 @@ func loadCaptureProcs() (*pcapProcs, error) {
 		{"pcap_setfilter", &p.setFilter},
 		{"pcap_freecode", &p.freeCode},
 		{"pcap_setnonblock", &p.setNonblock},
+		{"pcap_setmode", &p.setMode},
 		{"pcap_getevent", &p.getEvent},
 		{"pcap_next_ex", &p.nextEx},
 		{"pcap_sendpacket", &p.sendPacket},
@@ -118,7 +121,7 @@ func checkNpcapFile(path string) error {
 	return nil
 }
 
-func openCaptureHandle(p *pcapProcs, guid, hostMAC string, promisc bool) (uintptr, windows.Handle, error) {
+func openCaptureHandle(p *pcapProcs, guid string, promisc bool, mode uintptr, filterText string) (uintptr, windows.Handle, error) {
 	if err := Available(); err != nil {
 		return 0, 0, err
 	}
@@ -146,7 +149,7 @@ func openCaptureHandle(p *pcapProcs, guid, hostMAC string, promisc bool) (uintpt
 		proc  *windows.Proc
 		value uintptr
 	}{
-		{p.setSnaplen, 65536},
+		{p.setSnaplen, maxHostCaptureSize},
 		{p.setPromisc, promiscVal},
 		{p.setImmediate, 1},
 	} {
@@ -163,12 +166,16 @@ func openCaptureHandle(p *pcapProcs, guid, hostMAC string, promisc bool) (uintpt
 	if link != 1 {
 		return 0, 0, networkmsg.Error("pcap_link_type", nil)
 	}
+	status, _, _ = p.setMode.Call(handle, mode)
+	if int32(status) < 0 {
+		return 0, 0, networkmsg.Error("npcap_host_unsupported", nil)
+	}
 	var program struct {
 		Length       uint32
 		_            uint32
 		Instructions uintptr
 	}
-	filter := append([]byte("not ether src "+hostMAC+" and (arp or ip or ip6)"), 0)
+	filter := append([]byte(filterText), 0)
 	status, _, _ = p.compile.Call(handle, uintptr(unsafe.Pointer(&program)), uintptr(unsafe.Pointer(&filter[0])), 1, 0xffffffff)
 	if int32(status) < 0 {
 		return 0, 0, networkmsg.Error("pcap_filter_compile", nil)
@@ -195,24 +202,43 @@ func openCapture(guid, hostMAC string, promisc bool) (*capture, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle, ev, err := openCaptureHandle(p, guid, hostMAC, promisc)
+	handle, ev, hostHandle, err := openCapturePair(p, guid, promisc)
 	if err != nil {
 		return nil, err
 	}
 	closeEv, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		_, _, _ = p.close.Call(handle)
+		_, _, _ = p.close.Call(hostHandle)
 		return nil, err
 	}
 	return &capture{
 		procs:      p,
 		handle:     handle,
+		hostHandle: hostHandle,
 		event:      ev,
 		closeEvent: closeEv,
 		guid:       guid,
 		hostMAC:    hostMAC,
 		promisc:    promisc,
 	}, nil
+}
+
+// 两个句柄分别负责物理发送和宿主接收，模式不在逐包发送中切换，也不修改全局注册表。
+// Npcap 1.83 起支持按句柄设置 SendToRx，较旧驱动会在创建通道时明确报错。
+func openCapturePair(p *pcapProcs, guid string, promisc bool) (uintptr, windows.Handle, uintptr, error) {
+	const sendToRX, sendToRXClear = 1 << 8, 1 << 9
+	handle, event, err := openCaptureHandle(p, guid, promisc, sendToRXClear, "arp or ip or ip6")
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	// 注入句柄不重复捕获流量，物理出口仍只有一个收包队列。
+	hostHandle, _, err := openCaptureHandle(p, guid, false, sendToRX, "len = 0")
+	if err != nil {
+		_, _, _ = p.close.Call(handle)
+		return 0, 0, 0, err
+	}
+	return handle, event, hostHandle, nil
 }
 
 // wait 阻塞等待 Npcap 收包事件或关闭信号，等待期间不持有 c.mu，不阻塞出站发送。
@@ -268,13 +294,21 @@ func (c *capture) read() ([]byte, error) {
 	if status == 0 {
 		return nil, nil
 	}
-	if header == nil || data == nil || header.Captured < 14 || header.Captured > 65536 {
+	if header == nil || data == nil || header.Captured < 14 || header.Captured > maxHostCaptureSize {
 		return nil, nil
 	}
 	return append([]byte(nil), unsafe.Slice(data, int(header.Captured))...), nil
 }
 
 func (c *capture) write(frame []byte) error {
+	return c.writeTo(frame, false)
+}
+
+func (c *capture) writeHost(frame []byte) error {
+	return c.writeTo(frame, true)
+}
+
+func (c *capture) writeTo(frame []byte, host bool) error {
 	if len(frame) < 14 || len(frame) > 65536 {
 		return networkmsg.Error("frame_length", nil)
 	}
@@ -283,7 +317,14 @@ func (c *capture) write(frame []byte) error {
 	if c.closed || c.handle == 0 {
 		return net.ErrClosed
 	}
-	status, _, _ := c.procs.sendPacket.Call(c.handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
+	handle := c.handle
+	if host {
+		handle = c.hostHandle
+	}
+	if handle == 0 {
+		return net.ErrClosed
+	}
+	status, _, _ := c.procs.sendPacket.Call(handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
 	if int32(status) < 0 {
 		return networkmsg.Error("pcap_send", nil)
 	}
@@ -311,6 +352,10 @@ func (c *capture) close() {
 		c.handle = 0
 		c.event = 0
 	}
+	if c.hostHandle != 0 {
+		_, _, _ = c.procs.close.Call(c.hostHandle)
+		c.hostHandle = 0
+	}
 	if c.closeEvent != 0 {
 		_ = windows.CloseHandle(c.closeEvent)
 		c.closeEvent = 0
@@ -319,7 +364,7 @@ func (c *capture) close() {
 
 // 网卡掉线再连接后重建捕获句柄，不重启网卡或修改宿主配置。
 func (c *capture) reopen() error {
-	handle, ev, err := openCaptureHandle(c.procs, c.guid, c.hostMAC, c.promisc)
+	handle, ev, hostHandle, err := openCapturePair(c.procs, c.guid, c.promisc)
 	if err != nil {
 		return err
 	}
@@ -327,12 +372,17 @@ func (c *capture) reopen() error {
 	defer c.mu.Unlock()
 	if c.closed {
 		_, _, _ = c.procs.close.Call(handle)
+		_, _, _ = c.procs.close.Call(hostHandle)
 		return net.ErrClosed
 	}
 	if c.handle != 0 {
 		_, _, _ = c.procs.close.Call(c.handle)
 	}
+	if c.hostHandle != 0 {
+		_, _, _ = c.procs.close.Call(c.hostHandle)
+	}
 	c.handle = handle
+	c.hostHandle = hostHandle
 	c.event = ev
 	return nil
 }

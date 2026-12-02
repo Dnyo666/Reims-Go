@@ -366,15 +366,7 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail, 
 	}
 	merged := reims.StripGuestToolsNetworkArgs(cur.ExtraArgs)
 	if cur.NetworkMode == "bridge" && a.npcapPluginEnabled() {
-		var (
-			tokens  []string
-			argsErr error
-		)
-		if cfg.ManagementOutSock != "" && cfg.ManagementInSock != "" {
-			tokens, argsErr = reims.GuestToolsNetworkUnixArgs(cur.Directory, cfg.ManagementOutSock, cfg.ManagementInSock)
-		} else {
-			tokens, argsErr = reims.GuestToolsNetworkArgs(cur.Directory, cfg.ManagementOutPort, cfg.ManagementInPort)
-		}
+		tokens, argsErr := reims.GuestToolsNetworkUnixArgs(cur.Directory, cfg.ManagementOutSock, cfg.ManagementInSock)
 		if argsErr != nil {
 			a.emitLog(name, networkmsg.Localize(argsErr, a.locale()).Error())
 			return

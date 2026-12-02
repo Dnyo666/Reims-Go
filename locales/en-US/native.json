@@ -43,6 +43,8 @@
   "network.err.uplink_down": "The selected uplink adapter is disconnected",
   "network.err.packet_loopback": "The per-VM bridge loopback channel could not be opened",
   "network.err.packet_peer": "The forwarding connection did not pass VM process identity verification",
+  "network.err.legacy_transport": "Legacy bridge channels require a cold start: shut down a running VM normally, or confirm discarding its suspended state before starting again",
+  "network.err.npcap_host_unsupported": "This Npcap installation does not support bidirectional host access. Upgrade to Npcap 1.83 or later",
   "cli.resume.handing_to_window": "Handing {name} to the running Reims-Go for resume...",
   "cli.resume.spawning_tray": "Starting Reims-Go in the tray to resume {name}...",
   "cli.resume.canceled": "Stopped waiting; Reims-Go continues resuming {name}",

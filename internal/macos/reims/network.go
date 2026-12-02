@@ -316,7 +316,11 @@ func packetBackendSocket(backend string) string {
 	if !strings.HasPrefix(backend, "stream,") || qemuField(backend, "id") != PacketBridgeID || qemuField(backend, "server") != "off" || qemuField(backend, "addr.type") != "unix" {
 		return ""
 	}
-	return strings.TrimSpace(qemuField(backend, "addr.path"))
+	path := strings.TrimSpace(qemuField(backend, "addr.path"))
+	if path == "\x00duplicate" {
+		return ""
+	}
+	return path
 }
 
 func PacketBridgePort(extra string) int {
@@ -341,6 +345,59 @@ func PacketBridgeSocket(extra string) string {
 		return ""
 	}
 	return packetBackendSocket(main.backend)
+}
+
+// RequireUnixNetworkTransports 在恢复已封存参数前检查管理器拥有的全部帧通道。
+func RequireUnixNetworkTransports(extra string) error {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < len(args); i++ {
+		option, value, inline := strings.Cut(args[i], "=")
+		if option != "-netdev" && option != "-chardev" {
+			continue
+		}
+		if !inline {
+			if i+1 == len(args) {
+				return networkError("legacy_transport", nil)
+			}
+			i++
+			value = args[i]
+		}
+		id := qemuField(value, "id")
+		for _, field := range qemuFields(value) {
+			if (field == "id="+PacketBridgeID || field == "id=reimstools-out" || field == "id=reimstools-in") && id != strings.TrimPrefix(field, "id=") {
+				return networkError("legacy_transport", nil)
+			}
+		}
+		if option == "-netdev" && id == PacketBridgeID {
+			if packetBackendSocket(value) == "" || hasQEMUField(value, "addr.host", "addr.port") {
+				return networkError("legacy_transport", nil)
+			}
+		}
+		if option == "-chardev" && (id == "reimstools-out" || id == "reimstools-in") {
+			path := qemuField(value, "path")
+			if !strings.HasPrefix(value, "socket,") || strings.TrimSpace(path) == "" || path == "\x00duplicate" || hasQEMUField(value, "host", "port") {
+				return networkError("legacy_transport", nil)
+			}
+		}
+	}
+	return nil
+}
+
+func hasQEMUField(value string, keys ...string) bool {
+	for _, field := range qemuFields(value) {
+		key, _, ok := strings.Cut(field, "=")
+		if ok {
+			for _, expected := range keys {
+				if key == expected {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func MainNetworkMAC(command string) (string, error) {

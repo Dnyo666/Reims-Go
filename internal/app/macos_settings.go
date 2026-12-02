@@ -357,11 +357,13 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 	}
 	if d.NetworkMode == "bridge" {
 		transportOK := true
-		if result.Running {
+		if result.Running || reims.HasSuspendState(d.Directory) {
 			sock := reims.PacketBridgeSocket(d.ExtraArgs)
-			port := reims.PacketBridgePort(d.ExtraArgs)
-			transportOK = (sock != "" && (record.SocketPath == "" || sameSocketPath(sock, record.SocketPath))) ||
-				(port > 0 && port == record.PacketPort)
+			transportOK = sock != "" && (record.SocketPath == "" || sameSocketPath(sock, record.SocketPath))
+			if err := requireExistingUnixNetwork(d); err != nil {
+				transportOK = false
+				result.Notes = append(result.Notes, networkmsg.Summary(err, a.locale()))
+			}
 		}
 		result.Ready = result.Ready && transportOK && selected.GUID != "" && selected.Status == "Up"
 		if !a.npcapPluginEnabled() {
@@ -658,6 +660,9 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 		port     int
 	)
 	if preserveExisting {
+		if err := requireExistingUnixNetwork(d); err != nil {
+			return err
+		}
 		sockPath = normalizeSocketPath(reims.PacketBridgeSocket(d.ExtraArgs))
 		port = reims.PacketBridgePort(d.ExtraArgs)
 		if sockPath == "" && port == 0 {
@@ -739,6 +744,9 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 	}
 	if previous.Pending {
 		return networkmsg.Error("packet_pending", nil)
+	}
+	if err := requireExistingUnixNetwork(d); err != nil {
+		return err
 	}
 	sockPath := normalizeSocketPath(reims.PacketBridgeSocket(d.ExtraArgs))
 	port := reims.PacketBridgePort(d.ExtraArgs)

@@ -180,15 +180,7 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 							if cb.GetConfig != nil {
 								loc = cb.GetConfig().Locale
 							}
-							var (
-								tokens  []string
-								argsErr error
-							)
-							if gtCfg.ManagementOutSock != "" && gtCfg.ManagementInSock != "" {
-								tokens, argsErr = reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
-							} else {
-								tokens, argsErr = reims.GuestToolsNetworkArgs(p.VMDir, gtCfg.ManagementOutPort, gtCfg.ManagementInPort)
-							}
+							tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
 							if argsErr != nil {
 								return nil, networkmsg.Localize(argsErr, loc)
 							}

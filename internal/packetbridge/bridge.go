@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -38,6 +37,8 @@ type uplinkHub struct {
 	wireless bool
 	hostMAC  net.HardwareAddr
 	capture  *capture
+	host     *hostLink
+	hostSend chan hostPacket
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -132,6 +133,8 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 		wireless: wireless,
 		hostMAC:  append(net.HardwareAddr(nil), iface.HardwareAddr...),
 		capture:  cap,
+		host:     newHostLink(iface),
+		hostSend: make(chan hostPacket, bridgeSendQueueSize),
 		ctx:      ctx,
 		cancel:   cancel,
 		bridges:  map[*Bridge]bool{},
@@ -147,11 +150,12 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 		return existing, nil
 	}
 	// 先登记接收协程，再发布 hub，关闭者始终能等待完整的协程生命周期。
-	h.wg.Add(1)
+	h.wg.Add(2)
 	hubRegistry.byGUID[key] = h
 	hubRegistry.Unlock()
 
 	go h.receive()
+	go h.writeHost()
 	return h, nil
 }
 
@@ -242,14 +246,30 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 		return
 	}
 	bridges := h.snapshotBridges()
-	if !h.wireless {
-		// 有线混杂模式下过滤任何本地 VM 刚注入的出站帧，防止 Npcap 回环重放。
-		src := frame[6:12]
+	// 物理发送与宿主接收注入都会被捕获，不能再次回送到客体。
+	for _, b := range bridges {
+		if bytes.Equal(frame[6:12], b.translator.guest) {
+			return
+		}
+	}
+	if bytes.Equal(frame[6:12], h.hostMAC) {
+		// WLAN 转换后的客体出站帧也使用宿主 MAC，但其源 IP 不属于宿主。
+		if !h.host.fromHost(frame) {
+			return
+		}
 		for _, b := range bridges {
-			if bytes.Equal(src, b.translator.guest) {
-				return
+			if packet, ok := b.translator.hostInbound(frame); ok {
+				packets := normalizeHostFrames(packet, h.host.mtu)
+				if len(packets) == 0 {
+					b.dropped.Add(1)
+				}
+				for _, packet := range packets {
+					b.enqueue(packet)
+					b.received.Add(1)
+				}
 			}
 		}
+		return
 	}
 	for _, b := range bridges {
 		if packet, ok := b.translator.inbound(frame); ok {
@@ -278,27 +298,24 @@ func (h *uplinkHub) forwardLocal(sender *Bridge, frame []byte) (unicastDelivered
 }
 
 func openBridgeListener(cfg *Config) (net.Listener, error) {
-	if cfg.SocketPath != "" {
-		if err := os.MkdirAll(filepath.Dir(cfg.SocketPath), 0o755); err != nil {
-			return nil, networkmsg.Error("packet_loopback", err)
-		}
-		_ = os.Remove(cfg.SocketPath)
-		l, err := net.Listen("unix", cfg.SocketPath)
-		if err != nil {
-			return nil, networkmsg.Error("packet_loopback", err)
-		}
-		cfg.Port = 0
-		return l, nil
+	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
+		return nil, err
 	}
-	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.Port))
+	if err := os.MkdirAll(filepath.Dir(cfg.SocketPath), 0o755); err != nil {
+		return nil, networkmsg.Error("packet_loopback", err)
+	}
+	_ = os.Remove(cfg.SocketPath)
+	l, err := net.Listen("unix", cfg.SocketPath)
 	if err != nil {
 		return nil, networkmsg.Error("packet_loopback", err)
 	}
-	cfg.Port = l.Addr().(*net.TCPAddr).Port
 	return l, nil
 }
 
 func Open(cfg Config) (*Bridge, error) {
+	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
+		return nil, err
+	}
 	if cfg.VMDir == "" || cfg.QEMUPath == "" {
 		return nil, networkmsg.Error("packet_peer", nil)
 	}
@@ -451,7 +468,11 @@ func (b *Bridge) readGuest(conn net.Conn) {
 		if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
 			continue
 		}
+		b.translator.learnGuest(frame)
 		if b.hub != nil && b.hub.forwardLocal(b, frame) {
+			continue
+		}
+		if b.hub != nil && b.hub.forwardHost(b, frame) {
 			continue
 		}
 		packet, ok := b.translator.outbound(frame)

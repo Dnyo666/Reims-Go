@@ -5,11 +5,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
 func installDummyRuntime(t *testing.T, root string) {
@@ -38,12 +42,16 @@ func TestGuestToolsManagementPreservesSharedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.SharedFolders = []guesttools.SharedFolderConfig{{ID: "work", Name: "Work"}}
+	cfg.ManagementOutPort, cfg.ManagementInPort = 12001, 12002
 	if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
 		t.Fatal(err)
 	}
 	bridge, err := a.loadAndRegisterGuestTools(srv, 19847, vm.Directory, vm.Name, 0, "bridge")
 	if err != nil || bridge.ManagementOutSock == "" || bridge.ManagementInSock == "" {
 		t.Fatalf("AF_UNIX 管理通道未建立: %v (cfg=%+v)", err, bridge)
+	}
+	if bridge.ManagementOutPort != 0 || bridge.ManagementInPort != 0 {
+		t.Fatal("冷启动迁移仍残留旧 TCP 端口")
 	}
 	saved, ok := guesttools.ReadVMConfig(vm.Directory)
 	if !ok || len(saved.SharedFolders) != 1 || saved.SharedFolders[0].ID != "work" || saved.Token != cfg.Token || saved.ManagementOutSock != bridge.ManagementOutSock {
@@ -58,5 +66,48 @@ func TestGuestToolsManagementPreservesSharedConfig(t *testing.T) {
 			conn.Close()
 			t.Fatal("NAT 模式仍保留管理监听")
 		}
+	}
+}
+
+func TestLegacyNetworkRejectedBeforeRestoreAndHotSwitch(t *testing.T) {
+	dir := t.TempDir()
+	d := reims.VMDetail{Name: "test", Directory: dir,
+		ExtraArgs: "-netdev stream,id=reimsbridge0,server=off,addr.type=unix,addr.path=bridge.sock -device virtio-net-pci,netdev=reimsbridge0"}
+	legacy := guesttools.VMConfig{VMName: d.Name, Token: strings.Repeat("a", 32), ManagementOutPort: 12001, ManagementInPort: 12002}
+	if err := guesttools.SaveVMConfig(dir, legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{reims.SuspendStatePath(dir), reims.SuspendMetaPath(dir)} {
+		if err := os.WriteFile(path, []byte("preserve"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{}
+	for _, run := range []func() error{
+		func() error { return a.restoreVMNetworkChannels(context.Background(), nil, d, reims.NetworkRecord{}) },
+		func() error { return a.preparePacketNetwork(context.Background(), nil, d, reims.NetworkRecord{}, true) },
+		func() error {
+			return a.switchPacketUplink(context.Background(), nil, d, packetbridge.Adapter{}, reims.NetworkRecord{})
+		},
+	} {
+		err := run()
+		coded, ok := err.(*i18n.CodedError)
+		if !ok || coded.Code != "E_NETWORK_LEGACY_TRANSPORT" {
+			t.Fatalf("恢复或热切未在外部调用前拒绝旧管理端点: %v", err)
+		}
+		for _, path := range []string{reims.SuspendStatePath(dir), reims.SuspendMetaPath(dir)} {
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "preserve" {
+				t.Fatal("拒绝恢复后改变了挂起状态")
+			}
+		}
+	}
+	// 主通道仍为旧 TCP 时，即便管理通道不存在，也不能恢复。
+	if err := os.Remove(filepath.Join(dir, guesttools.ConfigFileName)); err != nil {
+		t.Fatal(err)
+	}
+	d.ExtraArgs = "-netdev stream,id=reimsbridge0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=12003 -device virtio-net-pci,netdev=reimsbridge0"
+	if err := requireExistingUnixNetwork(d); err == nil {
+		t.Fatal("接受了旧主通道")
 	}
 }

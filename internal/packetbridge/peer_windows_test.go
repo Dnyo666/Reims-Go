@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 func TestPeerHelperProcess(t *testing.T) {
@@ -19,7 +22,7 @@ func TestPeerHelperProcess(t *testing.T) {
 	if addr == "" {
 		return
 	}
-	conn, err := net.DialTimeout("tcp4", addr, time.Second)
+	conn, err := net.DialTimeout("unix", addr, time.Second)
 	if err != nil {
 		os.Exit(2)
 	}
@@ -34,11 +37,11 @@ func TestGuestConnectionRejectsOtherVMWithoutBlockingAccept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := socketdir.New(t)
 	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	l, err := net.Listen("unix", filepath.Join(dir, "peer.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +75,7 @@ func TestGuestConnectionRejectsOtherVMWithoutBlockingAccept(t *testing.T) {
 	if err := b.WaitConnected(short); err == nil {
 		t.Fatal("无关进程被发布为通道已就绪")
 	}
-	conn, err := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
+	conn, err := net.DialTimeout("unix", l.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +88,12 @@ func TestGuestConnectionRejectsOtherVMWithoutBlockingAccept(t *testing.T) {
 }
 
 func TestPeerRejectsWrongExecutable(t *testing.T) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	l, err := net.Listen("unix", filepath.Join(socketdir.New(t), "peer.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	client, err := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
+	client, err := net.DialTimeout("unix", l.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +103,7 @@ func TestPeerRejectsWrongExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	pid, err := tcpPeerPID(conn)
+	pid, err := unixPeerPID(conn.(*net.UnixConn))
 	if err != nil || pid != uint32(os.Getpid()) {
 		t.Fatalf("连接所属 PID = %d, %v", pid, err)
 	}
@@ -111,5 +114,40 @@ func TestPeerRejectsWrongExecutable(t *testing.T) {
 	}
 	if err := authorizePeer(context.Background(), conn, Config{VMDir: dir, QEMUPath: other}); err == nil {
 		t.Fatal("接受了不同可执行文件的连接")
+	}
+}
+
+func TestPeerRejectsTCPEvenWithMatchingProcess(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(addr, func(t *testing.T) {
+			l, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			client, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			conn, err := l.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			err = AuthorizeQEMUPeer(context.Background(), conn, dir, exe)
+			coded, ok := err.(*i18n.CodedError)
+			if !ok || coded.Code != "E_NETWORK_LEGACY_TRANSPORT" {
+				t.Fatalf("同一进程的 TCP 连接未被迁移门禁拒绝: %v", err)
+			}
+		})
 	}
 }
