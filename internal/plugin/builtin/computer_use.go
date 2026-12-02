@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -15,6 +16,7 @@ type ComputerUseService interface {
 	Forget(ctx context.Context, vmDir string) error
 	Close()
 	SendPasteShortcut(ctx context.Context, vmDir string) error
+	SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error
 	PointerAvailable(ctx context.Context, vmDir string) (bool, error)
 	MouseMove(ctx context.Context, vmDir string, x, y, width, height int) error
 	MouseButton(ctx context.Context, vmDir, button string, down bool) error

@@ -111,6 +111,17 @@ func (m *Manager) TypeText(ctx context.Context, vmDir, text string, progress fun
 	return done, err
 }
 
+// SendAbsoluteClickAndPaste clicks at normalized coordinates and presses Command+V
+// while holding the VM's exclusive console lock.
+func (m *Manager) SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error {
+	if focusWait <= 0 {
+		focusWait = 120 * time.Millisecond
+	}
+	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.ClickAndPasteWithActivate(ctx, conn, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, focusWait, 25*time.Millisecond, commandKey)
+	})
+}
+
 // SendPasteShortcut sends Command+V through the same exclusive console path.
 func (m *Manager) SendPasteShortcut(ctx context.Context, vmDir string) error {
 	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
@@ -246,25 +257,27 @@ func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmp
 		return err
 	}
 	defer release()
-	if lock.conn == nil {
-		dial := m.dial
-		if dial == nil {
-			dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
-				return qmp.Dial(ctx, "unix", qmp.SocketPath(vmDir))
-			}
-		}
-		conn, err := dial(ctx, vmDir)
-		if err != nil {
-			return err
-		}
-		lock.conn = conn
-	}
-	if err := operation(lock.conn); err != nil {
+	// QEMU's QMP Unix socket only serves one client at a time. Hold the per-VM
+	// semaphore across the operation, then close the socket immediately so
+	// suspend/migrate, blockstats, and external reims-ctl calls are never blocked.
+	if lock.conn != nil {
 		_ = lock.conn.Close()
 		lock.conn = nil
+	}
+	dial := m.dial
+	if dial == nil {
+		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
+			return qmp.Dial(ctx, "unix", qmp.SocketPath(vmDir))
+		}
+	}
+	conn, err := dial(ctx, vmDir)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer func() {
+		_ = conn.Close()
+	}()
+	return operation(conn)
 }
 
 func (m *Manager) withVM(ctx context.Context, vmDir string, operation func() error) error {

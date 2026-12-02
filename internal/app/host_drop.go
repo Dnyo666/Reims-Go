@@ -200,6 +200,7 @@ func (a *App) currentGuestToolsServer() *guesttools.Server {
 }
 
 var sendDropClickAndPaste = qmp.SendAbsoluteClickAndPaste
+var defaultDropClickAndPaste = true
 
 func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error {
 	if _, running := a.currentVMPID(ctx, name); !running {
@@ -208,6 +209,11 @@ func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID strin
 	d, err := a.GetVMDetail(name)
 	if err != nil {
 		return err
+	}
+	if defaultDropClickAndPaste && fmt.Sprintf("%p", sendDropClickAndPaste) == fmt.Sprintf("%p", qmp.SendAbsoluteClickAndPaste) {
+		if svc, svcErr := a.computerUseService(); svcErr == nil && svc != nil {
+			return svc.SendAbsoluteClickAndPaste(ctx, d.Directory, normX, normY, activateClick, commandKey, focusWait)
+		}
 	}
 	return sendDropClickAndPaste(ctx, d.Directory, normX, normY, activateClick, commandKey, focusWait)
 }
