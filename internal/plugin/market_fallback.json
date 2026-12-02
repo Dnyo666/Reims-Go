@@ -1,7 +1,55 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-02T03:58:51.696Z",
+  "updated_at": "2026-12-02T15:18:51.926Z",
   "plugins": [
+    {
+      "id": "reims.agent",
+      "version": "0.1.0",
+      "name": {
+        "zh-CN": "MCP服务",
+        "en-US": "MCP Service"
+      },
+      "description": {
+        "zh-CN": "通过宿主授权的控制通道向 MCP 客户端提供虚拟机交互工具",
+        "en-US": "Provides VM interaction tools to MCP clients through host-authorized channels"
+      },
+      "publisher": "Reims-Go",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "official",
+      "kind": "tool",
+      "tier": "L3",
+      "homepage": "https://github.com/reims-go/reims-agent",
+      "readme_url": "https://github.com/reims-go/reims-agent#readme",
+      "engines": {
+        "pluginApi": "^1.1.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "vm:read",
+        "vm:control",
+        "vm:screen",
+        "qmp:write"
+      ],
+      "download_url": "https://github.com/reims-go/reims-agent/releases/download/v0.1.0/reims.agent-0.1.0.zip",
+      "sha256": "0c662804508b1b6b06e10f80f395b28814cc4e280907f833c5e629d3293dac79",
+      "size_bytes": 4510547,
+      "changelog": {
+        "zh-CN": "首个正式版本：提供受宿主按虚拟机授权的 MCP 服务，支持截图、批量桌面操作、光标去噪屏幕等待、DPAPI 自动解锁、SSH/SFTP 及隔离 CoW 测试运行。",
+        "en-US": "Initial stable release: official host-authorized MCP service for per-VM screenshots, batched desktop controls, cursor-tolerant screen waits, DPAPI unlock, SSH/SFTP, and isolated CoW test runs."
+      },
+      "tags": [
+        "mcp",
+        "agent",
+        "computer-use",
+        "ssh",
+        "automation",
+        "MCP"
+      ],
+      "updated_at": "2026-12-02T15:18:49.412Z"
+    },
     {
       "id": "official.lang.zh-tw",
       "version": "1.0.0",
@@ -42,7 +90,7 @@
         "traditional-chinese",
         "繁體中文"
       ],
-      "updated_at": "2026-12-02T03:58:51.146Z"
+      "updated_at": "2026-12-02T15:18:50.278Z"
     },
     {
       "id": "community.lang.ko-kr",
@@ -84,7 +132,7 @@
         "korean",
         "한국어"
       ],
-      "updated_at": "2026-12-02T03:58:51.327Z"
+      "updated_at": "2026-12-02T15:18:50.654Z"
     },
     {
       "id": "abadx.lang.es-es",
@@ -125,7 +173,7 @@
         "spanish",
         "español"
       ],
-      "updated_at": "2026-12-02T03:58:51.518Z"
+      "updated_at": "2026-12-02T15:18:50.860Z"
     },
     {
       "id": "community.lang.ar-sa",
@@ -163,7 +211,50 @@
         "arabic",
         "العربية"
       ],
-      "updated_at": "2026-12-02T03:58:51.695Z"
+      "updated_at": "2026-12-02T15:18:51.657Z"
+    },
+    {
+      "id": "yfl520.theme.wallpaper-studio",
+      "version": "1.1.0",
+      "name": {
+        "zh-CN": "动态壁纸工坊",
+        "en-US": "Wallpaper Studio"
+      },
+      "description": {
+        "zh-CN": "可交互的动态壁纸主题：导入本机图片、GIF 与 MP4/WebM 视频作为窗口背景，支持定时轮播、实时调节背景遮罩与卡片不透明度，虚拟机运行时自动暂停视频以节省资源",
+        "en-US": "Interactive wallpaper theme: use local images, GIFs, and MP4/WebM videos as the window background, with slideshow, live dimming and card opacity controls, and automatic video pause while a VM is running"
+      },
+      "publisher": "yfl520",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "community",
+      "kind": "theme",
+      "tier": "L1",
+      "homepage": "https://github.com/yfl520/reims-theme-wallpaper-studio",
+      "readme_url": "https://github.com/yfl520/reims-theme-wallpaper-studio#readme",
+      "engines": {
+        "pluginApi": "^1.0.0",
+        "uiApi": "^2.0.0"
+      },
+      "permissions": [
+        "ui:script"
+      ],
+      "download_url": "https://github.com/yfl520/reims-theme-wallpaper-studio/releases/download/v1.1.0/yfl520.theme.wallpaper-studio-1.1.0.zip",
+      "sha256": "f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d",
+      "size_bytes": 29496,
+      "changelog": {
+        "zh-CN": "首个上架版本：导入本机图片、GIF 与 MP4/WebM 视频壁纸，支持定时轮播、背景遮罩与卡片不透明度实时调节、虚拟机运行时自动暂停视频、清空壁纸库，内置昼夜双景与 6 套配色",
+        "en-US": "First marketplace release: import local images, GIFs, and MP4/WebM videos as wallpapers, with slideshow, live dimming and card opacity controls, automatic video pause while a VM is running, a clear library action, built-in day and night backdrops, and 6 accent schemes"
+      },
+      "tags": [
+        "theme",
+        "wallpaper",
+        "video",
+        "glass",
+        "动态壁纸",
+        "交互主题"
+      ],
+      "updated_at": "2026-12-02T15:18:51.925Z"
     }
   ],
   "withdrawn": []
