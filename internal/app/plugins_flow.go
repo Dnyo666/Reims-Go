@@ -69,6 +69,7 @@ func (a *App) initPlugins() {
 		a.emitLog("plugin", "Could not migrate macOS guest state: "+err.Error())
 		return
 	}
+	var mgr *plugin.Manager
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{
 		DataRoot:    dataRoot,
 		HostVersion: version.Version,
@@ -80,6 +81,9 @@ func (a *App) initPlugins() {
 		},
 		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
 			return driver.NewSidecarDriver(contrib, sup)
+		},
+		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
+			return a.computerUseHostHandlers(mgr, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -224,6 +228,7 @@ func (a *App) initPlugins() {
 	a.syncKeymapRules()
 	a.syncClipboardPolicies()
 	a.syncLocales()
+	a.startPluginControlServer()
 }
 
 // activeDownloader returns the highest-priority active downloader plugin provider,

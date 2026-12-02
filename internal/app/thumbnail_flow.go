@@ -1,7 +1,7 @@
 package app
 
 // VM screen thumbnails for the VM page: while a VM runs,
-// grab one frame over its QMP socket (`screendump`), shrink it to a small
+// grab one frame through the built-in computer-use console (`screendump`), shrink it to a small
 // JPEG and keep it under <data root>\cache\thumbs, so a stopped VM can still
 // show its last screen. Nothing here touches vm.toml or the guest.
 
@@ -22,7 +22,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/thumb"
 )
 
@@ -185,7 +184,11 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	format, err := qmp.ScreendumpVM(ctx, vm.Dir, raw)
+	service, err := a.computerUseService()
+	if err != nil {
+		return err
+	}
+	format, err := service.Screendump(ctx, vm.Dir, raw)
 	if err != nil {
 		return fmt.Errorf("capture screen: %w", err)
 	}
@@ -239,7 +242,11 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	format, err := qmp.ScreendumpVM(ctx, vm.Dir, raw)
+	service, err := a.computerUseService()
+	if err != nil {
+		return VMThumbnail{}, false
+	}
+	format, err := service.Screendump(ctx, vm.Dir, raw)
 	if err != nil {
 		return VMThumbnail{}, false
 	}

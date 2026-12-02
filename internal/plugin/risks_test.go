@@ -32,7 +32,7 @@ func TestManifestRisks(t *testing.T) {
 		},
 		{
 			"permissions map to categories in severity order",
-			plugin.Manifest{Permissions: []string{"ui:slot", "input:filter", "net:api.example.com", "fs:shared", "vm:control"}},
+			plugin.Manifest{Permissions: []string{"ui:slot", "input:filter", "net:api.example.com", "fs:shared", "vm:control", "vm:screen"}},
 			plugin.TierL1,
 			[]string{plugin.RiskNetwork, plugin.RiskFiles, plugin.RiskVM, plugin.RiskInput, plugin.RiskUI},
 		},
@@ -55,6 +55,16 @@ func TestMarketEntryRisks(t *testing.T) {
 	got = plugin.MarketEntryRisks(plugin.MarketEntry{Kind: "tool", Tier: plugin.TierL2, Permissions: []string{"net:x.example"}})
 	if !reflect.DeepEqual(got, []string{plugin.RiskBackground, plugin.RiskNetwork}) {
 		t.Fatalf("script entry risks = %v", got)
+	}
+}
+
+func TestScreenPermissionIsHighRisk(t *testing.T) {
+	if got := plugin.ClassifyPermission("vm:screen"); got != plugin.PermHigh {
+		t.Fatalf("vm:screen level = %q, want %q", got, plugin.PermHigh)
+	}
+	got := plugin.MarketEntryRisks(plugin.MarketEntry{Kind: "tool", Tier: plugin.TierL3, Permissions: []string{"vm:screen"}})
+	if !reflect.DeepEqual(got, []string{plugin.RiskNative, plugin.RiskBackground, plugin.RiskNetwork, plugin.RiskFiles, plugin.RiskVM}) {
+		t.Fatalf("market risks = %v", got)
 	}
 }
 

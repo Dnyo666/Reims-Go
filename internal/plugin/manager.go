@@ -20,6 +20,9 @@ import (
 // and supervisor without importing internal/driver into internal/plugin.
 type SidecarDriverFactory func(contrib GuestDriverContribution, sup *SidecarSupervisor) any
 
+// HostHandlerFactory adds host-owned RPC handlers to each Sidecar.
+type HostHandlerFactory func(pluginID string) map[string]RPCRequestHandler
+
 // ManagerOptions configures the high-level Plugin Manager.
 type ManagerOptions struct {
 	DataRoot             string
@@ -30,6 +33,7 @@ type ManagerOptions struct {
 	Logger               func(source, line string)
 	LocaleFn             func() i18n.Locale
 	SidecarDriverFactory SidecarDriverFactory
+	HostHandlers         HostHandlerFactory
 	OnSettingsChanged    func(pluginID, vmName string)
 }
 
@@ -49,12 +53,12 @@ type ActiveThemePayload struct {
 // Manager coordinates Registry, StateStore, package installation, safe mode,
 // settings, themes, AssetServer, Broker, and L3 Sidecar supervisors.
 type Manager struct {
-	opts       ManagerOptions
-	layout     PluginsLayout
-	store      *StateStore
-	registry   *Registry
-	broker     *Broker
-	assets     *AssetServer
+	opts     ManagerOptions
+	layout   PluginsLayout
+	store    *StateStore
+	registry *Registry
+	broker   *Broker
+	assets   *AssetServer
 
 	mu            sync.RWMutex
 	state         *StateFile
@@ -115,12 +119,61 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Registry() *Registry       { return m.registry }
-func (m *Manager) Broker() *Broker           { return m.broker }
-func (m *Manager) Assets() *AssetServer      { return m.assets }
-func (m *Manager) Layout() PluginsLayout     { return m.layout }
-func (m *Manager) SafeMode() bool            { return m.safeMode }
-func (m *Manager) CrashDetected() bool       { return m.crashDetected }
+func (m *Manager) Registry() *Registry   { return m.registry }
+func (m *Manager) Broker() *Broker       { return m.broker }
+func (m *Manager) Assets() *AssetServer  { return m.assets }
+func (m *Manager) Layout() PluginsLayout { return m.layout }
+func (m *Manager) SafeMode() bool        { return m.safeMode }
+func (m *Manager) CrashDetected() bool   { return m.crashDetected }
+
+// ChannelMessage forwards one JSON line to a declared, active Sidecar channel.
+// Channel payloads are never written to the host audit log.
+func (m *Manager) ChannelMessage(ctx context.Context, pluginID, channelID string, message json.RawMessage) (json.RawMessage, error) {
+	if m == nil || m.registry == nil {
+		return nil, errors.New("plugin manager is unavailable")
+	}
+	if len(message) == 0 || len(message) > maxRPCFrameBytes || !json.Valid(message) {
+		return nil, errors.New("channel message must be valid JSON within the frame limit")
+	}
+	manifest, ok := m.registry.ManifestOf(pluginID)
+	if !ok {
+		return nil, fmt.Errorf("plugin %q is not installed", pluginID)
+	}
+	declared := false
+	for _, channel := range manifest.Contributes.Channels {
+		if channel.ID == channelID && channel.Framing == "jsonl" {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		return nil, fmt.Errorf("plugin %q does not declare JSONL channel %q", pluginID, channelID)
+	}
+	if !m.registry.IsActive(pluginID) {
+		return nil, fmt.Errorf("plugin %q is not enabled", pluginID)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.RLock()
+	supervisor := m.supervisors[pluginID]
+	m.mu.RUnlock()
+	if supervisor == nil {
+		return nil, fmt.Errorf("plugin %q channel is unavailable", pluginID)
+	}
+	var response struct {
+		Message json.RawMessage `json:"message"`
+	}
+	err := supervisor.Call(ctx, "channel/"+channelID+"/message", map[string]json.RawMessage{"message": message}, &response)
+	if err != nil {
+		return nil, err
+	}
+	if len(response.Message) > maxRPCFrameBytes || (len(response.Message) > 0 && string(response.Message) != "null" && !json.Valid(response.Message)) {
+		return nil, errors.New("Sidecar returned an invalid channel message")
+	}
+	m.broker.Audit(pluginID, "CHANNEL_MESSAGE", channelID)
+	return response.Message, nil
+}
 
 // DesiredFor returns whether pluginID should be enabled according to state.json,
 // falling back to defaultEnabled if no saved record exists.
@@ -327,6 +380,17 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 			dlHub = newDownloaderProgressHub()
 			extraHandlers = map[string]RPCRequestHandler{
 				"host/downloader.progress": dlHub.handleRPC,
+			}
+		}
+		if m.opts.HostHandlers != nil {
+			if extraHandlers == nil {
+				extraHandlers = make(map[string]RPCRequestHandler)
+			}
+			for method, handler := range m.opts.HostHandlers(pid) {
+				if _, exists := extraHandlers[method]; exists {
+					return fmt.Errorf("Sidecar Host API method %q is already registered", method)
+				}
+				extraHandlers[method] = handler
 			}
 		}
 		sup := NewSidecarSupervisor(SidecarOptions{
@@ -887,6 +951,27 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 
 func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) error {
 	info, hasInfo := m.registry.Info(pluginID)
+	prepared := make(map[string]any, len(values))
+	for key, value := range values {
+		if hasInfo && info.Settings != nil {
+			if property, ok := info.Settings.Properties[key]; ok && property.Secret {
+				if value == "••••••••" {
+					continue
+				}
+				text, ok := value.(string)
+				if !ok {
+					return fmt.Errorf("secret setting %q must be a string", key)
+				}
+				protected, err := protectSettingSecret(text)
+				if err != nil {
+					return fmt.Errorf("protect secret setting %q: %w", key, err)
+				}
+				prepared[key] = protected
+				continue
+			}
+		}
+		prepared[key] = value
+	}
 	m.mu.Lock()
 	if m.state == nil {
 		m.mu.Unlock()
@@ -917,7 +1002,7 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		if rec.AppSettings == nil {
 			rec.AppSettings = map[string]any{}
 		}
-		for k, v := range values {
+		for k, v := range prepared {
 			if isSecretMask(k, v) {
 				continue
 			}
@@ -930,7 +1015,7 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		if rec.VMSettings[vmName] == nil {
 			rec.VMSettings[vmName] = map[string]any{}
 		}
-		for k, v := range values {
+		for k, v := range prepared {
 			if isSecretMask(k, v) {
 				continue
 			}
@@ -945,6 +1030,37 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		cb(pluginID, vmName)
 	}
 	return err
+}
+
+// SecretSetting decrypts a DPAPI-protected setting only for host-owned use.
+// The caller must never return the plaintext to a plugin or frontend.
+func (m *Manager) SecretSetting(pluginID, vmName, key string) (string, error) {
+	info, ok := m.registry.Info(pluginID)
+	if !ok || info.Settings == nil {
+		return "", fmt.Errorf("plugin %q has no settings schema", pluginID)
+	}
+	property, ok := info.Settings.Properties[key]
+	if !ok || !property.Secret {
+		return "", fmt.Errorf("setting %q is not a secret", key)
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state == nil {
+		return "", m.stateNotLoadedErr()
+	}
+	values := map[string]any(nil)
+	if record := m.state.Plugins[pluginID]; record != nil {
+		if vmName == "" {
+			values = record.AppSettings
+		} else {
+			values = record.VMSettings[vmName]
+		}
+	}
+	text, _ := values[key].(string)
+	if text == "" {
+		return "", errors.New("secret setting is empty")
+	}
+	return unprotectSettingSecret(text)
 }
 
 // SavedVMSettingsForPlugin returns a copy of all saved per-VM setting maps for pluginID.

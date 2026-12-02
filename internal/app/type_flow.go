@@ -76,6 +76,10 @@ func (a *App) TypeText(name, text string) (int, error) {
 }
 
 func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) (int, error) {
+	return a.injectTextIntoVMWithLogging(name, knownDir, text, fromRemoteIME, false)
+}
+
+func (a *App) injectTextIntoVMWithLogging(name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	if text == "" {
@@ -108,6 +112,10 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 		}
 		vmDir = d.Directory
 	}
+	computerUse, err := a.computerUseService()
+	if err != nil {
+		return 0, err
+	}
 
 	// Prefer Guest Tools Unicode injection for:
 	//  - any non-ASCII (Chinese, CJK punctuation, emoji), OR
@@ -127,24 +135,24 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 		if srv != nil {
 			pasteCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 			mode, err := srv.InjectText(pasteCtx, name, text, func(c context.Context) error {
-				return qmp.SendPasteShortcut(c, vmDir)
+				return computerUse.SendPasteShortcut(c, vmDir)
 			})
 			cancel()
 			if err == nil {
 				n := utf8.RuneCountInString(text)
-				if !fromRemoteIME {
+				if !fromRemoteIME && !suppressLogs {
 					a.emitVMLog(name, fmt.Sprintf("Injected %d character(s) into %s via Guest Tools (%s) + Cmd+V.", n, name, mode))
 				}
 				return n, nil
 			}
-			if !errors.Is(err, guesttools.ErrGuestToolsNotConnected) {
+			if !suppressLogs && !errors.Is(err, guesttools.ErrGuestToolsNotConnected) {
 				a.emitVMLog(name, fmt.Sprintf("Guest Tools text injection (%s) failed: %v", mode, err))
 			}
 		}
 	}
 
 	// Fallback (or bare Enter/Tab / Recovery / Login screen): QMP US keystrokes.
-	n, err := qmp.TypeIntoVM(ctx, vmDir, text, nil)
+	n, err := computerUse.TypeText(ctx, vmDir, text, nil)
 	var ue *qmp.UntypeableError
 	if errors.As(err, &ue) {
 		if fromRemoteIME {
@@ -155,19 +163,21 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 				typing.lastHintAt[key] = time.Now()
 			}
 			typing.mu.Unlock()
-			if shouldLog {
+			if shouldLog && !suppressLogs {
 				a.emitVMLog(name, "Remote IME Unicode text received, but Guest Tools is not connected in macOS yet (install Guest Tools to enable Chinese/Unicode remote input).")
 			}
-		} else {
+		} else if !suppressLogs {
 			a.emitVMLog(name, "Paste as keystrokes refused: "+ue.Error())
 		}
 		return 0, fmt.Errorf("%w: %s", ErrNotTypeable, ue.Error())
 	}
 	if err != nil {
-		a.emitVMLog(name, fmt.Sprintf("Paste as keystrokes stopped after %d keys: %v", n, err))
+		if !suppressLogs {
+			a.emitVMLog(name, fmt.Sprintf("Paste as keystrokes stopped after %d keys: %v", n, err))
+		}
 		return n, err
 	}
-	if !fromRemoteIME {
+	if !fromRemoteIME && !suppressLogs {
 		a.emitVMLog(name, fmt.Sprintf("Typed %d keys into %s.", n, name))
 	}
 	return n, nil

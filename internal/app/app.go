@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -112,7 +113,7 @@ type App struct {
 	quitMode       string
 	vmStarts       sync.WaitGroup
 	lastVMs        []driver.VMListItem
-	lastVMsAt      time.Time     // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMsAt      time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	lastVMListErr  error
 	pollWake       chan struct{} // wakePoll: run pollVMs now instead of at its next tick
 	diskPaths      map[string]cachedDiskPath
@@ -125,6 +126,7 @@ type App struct {
 	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
 	pluginMgr      *plugin.Manager
 	pluginMarket   *plugin.MarketClient
+	controlServer  *control.Server
 	driverRouter   *driver.Router
 	lifecycleSvc   *vmlifecycle.Service
 	runtimeKinds   *rt.KindRegistry
@@ -254,6 +256,7 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	stopAllVMMonitors()
+	a.stopPluginControlServer()
 	a.mu.Lock()
 	a.inputShuttingDown = true
 	fallback := a.fallbackInputSvc

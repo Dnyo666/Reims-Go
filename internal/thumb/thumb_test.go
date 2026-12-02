@@ -51,6 +51,20 @@ func TestDecodePPMRejectsTruncatedPixels(t *testing.T) {
 	}
 }
 
+func TestSourceSizeReadsPPMHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frame.ppm")
+	if err := os.WriteFile(path, ppm(1440, 750, func(int, int) [3]byte { return [3]byte{} }), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	size, err := Size(path, "ppm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != image.Pt(1440, 750) {
+		t.Fatalf("source size = %v", size)
+	}
+}
+
 func BenchmarkDecodePPM4K(b *testing.B) {
 	data := ppm(3840, 2160, func(x, y int) [3]byte { return [3]byte{byte(x), byte(y), 7} })
 	b.SetBytes(int64(len(data)))
