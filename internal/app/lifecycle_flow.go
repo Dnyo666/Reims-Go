@@ -333,6 +333,7 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		releaseVMThumbnailForDriver(ref.DriverID, ref.Name)
 	}
 	a.stateTable().Delete(ref)
+	a.discardMaterializedSecretsForVM(key)
 	if gt != nil {
 		gt.UnregisterVM(key)
 	}

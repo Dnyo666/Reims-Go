@@ -428,6 +428,37 @@ func (s *Server) ReportVMState(ctx context.Context, report VMStateReport) error 
 	return s.CallHost(ctx, "host/vm.reportState", report, nil)
 }
 
+// MaterializeSecretRequest asks the host to fill Template with a secret
+// setting and write the result to Dest inside the VM's folder. Format is
+// "raw" (default), "xml" or "base64-utf16le"; Template must hold {{secret}}.
+type MaterializeSecretRequest struct {
+	Setting  string `json:"setting"`
+	Ref      VMRef  `json:"ref"`
+	Template string `json:"template"`
+	Dest     string `json:"dest"`
+	Format   string `json:"format,omitempty"`
+}
+
+// MaterializeSecret has the host write a file containing a secret setting and
+// returns its path. The plugin never sees the secret itself.
+func (s *Server) MaterializeSecret(ctx context.Context, req MaterializeSecretRequest) (string, error) {
+	var resp struct {
+		Path string `json:"path"`
+	}
+	err := s.CallHost(ctx, "host/secret.materialize", req, &resp)
+	return resp.Path, err
+}
+
+// DiscardSecret deletes the files the host materialized for ref's VM, or only
+// path when it is set. It returns how many files were removed.
+func (s *Server) DiscardSecret(ctx context.Context, ref VMRef, path string) (int, error) {
+	var resp struct {
+		Removed int `json:"removed"`
+	}
+	err := s.CallHost(ctx, "host/secret.discard", map[string]any{"ref": ref, "path": path}, &resp)
+	return resp.Removed, err
+}
+
 // StopVMProcess requests Reims-Go to terminate a host-managed VM process.
 func (s *Server) StopVMProcess(ctx context.Context, pid int) error {
 	return s.CallHost(ctx, "host/vm.stop", map[string]any{"pid": pid}, nil)

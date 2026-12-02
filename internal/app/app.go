@@ -507,6 +507,7 @@ func (a *App) pollVMs(ctx context.Context) {
 				a.stopPacketBridge(name)
 			}
 			a.forgetComputerUseOwnedVM(key)
+			a.discardMaterializedSecretsForVM(key)
 			a.mu.Lock()
 			delete(a.transitions, key)
 			delete(a.pendingChanges, key)

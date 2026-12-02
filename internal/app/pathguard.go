@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -41,6 +42,9 @@ func pathInside(root, p string) bool {
 	c, err := evalExisting(p)
 	if err != nil {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		r, c = strings.ToLower(r), strings.ToLower(c)
 	}
 	rel, err := filepath.Rel(r, c)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {

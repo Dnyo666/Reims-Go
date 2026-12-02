@@ -207,6 +207,26 @@ func TestConsoleCaptureGuardsTheFramePathADriverReturns(t *testing.T) {
 	}
 }
 
+func TestAgentCallsOnADriverConsoleVMAskForConfirmationInProtectedPhases(t *testing.T) {
+	ct := newConsoleTestApp(t)
+	a := ct.app
+	const plugin = "reims.agent"
+	a.markComputerUseOwnedVM(plugin, ct.ref.Key(), true) // grants access without a plugin manager
+
+	vm, route, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key())
+	if err != nil || route.kind != consoleRouteDriver || vm.Name != "dev" {
+		t.Fatalf("a normal-phase driver console VM = %+v, %+v, %v", vm.Name, route.kind, err)
+	}
+	for _, phase := range []string{driver.PhaseInstaller, driver.PhaseRecovery} {
+		if err := os.WriteFile(filepath.Join(ct.vmRoot, "dev", "phase"), []byte(phase), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key()); err == nil || !strings.Contains(err.Error(), "confirmation_required") {
+			t.Fatalf("phase %s: err = %v, want confirmation_required", phase, err)
+		}
+	}
+}
+
 func TestComputerUsePhasePrefersTheDriverReportedPhase(t *testing.T) {
 	for phase, want := range map[string]string{
 		"":                     "normal",

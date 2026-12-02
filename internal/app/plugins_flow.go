@@ -86,7 +86,7 @@ func (a *App) initPlugins() {
 			a.mu.Lock()
 			current := a.pluginMgr
 			a.mu.Unlock()
-			return a.computerUseHostHandlers(current, pluginID)
+			return a.hostHandlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)

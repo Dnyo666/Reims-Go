@@ -13,13 +13,13 @@ func TestHostFeaturesAdvertiseGuestDriverContract(t *testing.T) {
 	for _, want := range []string{
 		"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted",
 		"driver.runtimeKind.external", "driver.pasteCombo", "driver.keymap", "host.vm.spawn.ref", "host.vm.reportState",
-		"driver.console",
+		"driver.console", "host.secret.materialize",
 	} {
 		if !has[want] {
 			t.Errorf("stable feature %s is not advertised", want)
 		}
 	}
-	for _, unwanted := range []string{"host.download", "host.elevate.request", "host.secret.materialize"} {
+	for _, unwanted := range []string{"host.download", "host.elevate.request"} {
 		if has[unwanted] {
 			t.Errorf("experimental feature %s is advertised", unwanted)
 		}

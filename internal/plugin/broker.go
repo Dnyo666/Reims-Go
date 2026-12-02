@@ -86,6 +86,12 @@ func (b *Broker) SetVMStateHandler(fn func(pluginID string, rep ReportedVMState)
 	b.mu.Unlock()
 }
 
+// ResolveRefDriver returns the driver a plugin may act for: driverID when the
+// plugin declares it, the plugin's only driver when driverID is empty.
+func (b *Broker) ResolveRefDriver(pluginID, driverID string) (string, error) {
+	return b.resolveRefDriver(pluginID, driverID)
+}
+
 func vmRefMapKey(driverID, name string) string {
 	return strings.ToLower(strings.TrimSpace(driverID)) + "\x00" + strings.ToLower(strings.TrimSpace(name))
 }

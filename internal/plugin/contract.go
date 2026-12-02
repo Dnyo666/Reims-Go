@@ -174,7 +174,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"driver.console":              ContractStable,
 	"host.download":               ContractExperimental,
 	"host.elevate.request":        ContractExperimental,
-	"host.secret.materialize":     ContractExperimental,
+	"host.secret.materialize":     ContractStable,
 }
 
 // BridgeMethodSpec describes one plugin UI bridge method.
