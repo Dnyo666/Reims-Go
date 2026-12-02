@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHDropEncodeDecodeRoundTrip(t *testing.T) {
@@ -397,5 +398,37 @@ func TestClipboardGuestToHostTarUploadSecurityAndCleanup(t *testing.T) {
 	srv.SetClipboardActive(false)
 	if _, err := os.Stat(staging); !os.IsNotExist(err) {
 		t.Fatalf("expected staging dir %s removed on disable, stat err=%v", staging, err)
+	}
+}
+
+func TestPruneExpiredClipStagingPreservesActiveClipboardBatch(t *testing.T) {
+	staging := filepath.Join(t.TempDir(), "tmp", "clip-files")
+	clip := &memClipboard{seq: 1}
+	srv := newClipboardTestServer(clip)
+	srv.SetClipStagingDir(staging)
+
+	tarData := buildTestTar(t, []tarTestEntry{{name: "keep-me.txt", body: "still-on-clipboard"}})
+	post := clipboardRequest(t, srv, http.MethodPost, "", "application/x-tar", "", tarData)
+	if post.Code != http.StatusOK {
+		t.Fatalf("tar POST = %d: %s", post.Code, post.Body.String())
+	}
+	cur, _ := clip.Read()
+	if cur.Kind != ClipFiles || len(cur.Files) != 1 {
+		t.Fatalf("clipboard = %+v", cur)
+	}
+	activeFile := cur.Files[0]
+
+	// Even past clipStagingMaxAge, pruning must keep the batch while it backs CF_HDROP.
+	future := time.Now().Add(clipStagingMaxAge + 5*time.Minute)
+	srv.pruneExpiredClipStaging(future)
+	if data, err := os.ReadFile(activeFile); err != nil || string(data) != "still-on-clipboard" {
+		t.Fatalf("active clipboard file removed prematurely: %q, err=%v", data, err)
+	}
+
+	// Once the user copies something else, the expired batch is reclaimed cleanly.
+	_ = clip.WriteText("replaced")
+	srv.pruneExpiredClipStaging(future)
+	if _, err := os.Stat(filepath.Dir(activeFile)); !os.IsNotExist(err) {
+		t.Fatalf("expected expired inactive batch directory removed, stat err=%v", err)
 	}
 }

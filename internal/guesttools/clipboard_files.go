@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,13 +136,59 @@ func (s *Server) clearVMClipFiles(vmKey string) {
 	}
 }
 
+func batchDirOwnsAnyClipFile(batchDir string, clipFiles []string) bool {
+	if batchDir == "" || len(clipFiles) == 0 {
+		return false
+	}
+	cleanDir := filepath.Clean(batchDir)
+	prefix := cleanDir + string(filepath.Separator)
+	for _, f := range clipFiles {
+		cf := filepath.Clean(f)
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(cf, cleanDir) || (len(cf) > len(prefix) && strings.EqualFold(cf[:len(prefix)], prefix)) {
+				return true
+			}
+		} else if cf == cleanDir || strings.HasPrefix(cf, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) hasExpiredClipStaging(now time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, list := range s.clipGuestBatches {
+		for _, b := range list {
+			if now.Sub(b.createdAt) > clipStagingMaxAge {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) pruneExpiredClipStaging(now time.Time) {
+	if !s.hasExpiredClipStaging(now) {
+		return
+	}
+	curPayload, _, err := s.readClipboardState(false, true)
+	if err != nil {
+		// If the host clipboard is transiently locked, defer pruning so we never
+		// delete a batch that is still referenced on CF_HDROP.
+		return
+	}
+	var activeFiles []string
+	if curPayload.Kind == ClipFiles {
+		activeFiles = curPayload.Files
+	}
+
 	var toRemove []string
 	s.mu.Lock()
 	for vmKey, list := range s.clipGuestBatches {
 		kept := list[:0]
 		for _, b := range list {
-			if now.Sub(b.createdAt) > clipStagingMaxAge {
+			if now.Sub(b.createdAt) > clipStagingMaxAge && !batchDirOwnsAnyClipFile(b.dir, activeFiles) {
 				if b.dir != "" {
 					toRemove = append(toRemove, b.dir)
 				}
