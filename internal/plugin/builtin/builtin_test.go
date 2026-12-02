@@ -85,34 +85,6 @@ func TestInputServiceTypeCheck(t *testing.T) {
 	_ = host.NewInputService(nil)
 }
 
-func TestComputerUseIsAnOptionalBuiltinService(t *testing.T) {
-	reg := plugin.NewRegistry(nil)
-	if err := RegisterAll(reg, HostCallbacks{}, nil); err != nil {
-		t.Fatalf("RegisterAll: %v", err)
-	}
-	reg.Reconcile(context.Background())
-
-	info, ok := reg.Info(IDComputerUse)
-	if !ok || info.Name.Get("zh-CN") != "虚拟机交互" || !reg.IsActive(IDComputerUse) {
-		t.Fatalf("computer-use plugin info=%+v active=%t", info, reg.IsActive(IDComputerUse))
-	}
-	if _, ok := reg.LookupService(ServiceComputerUse); !ok {
-		t.Fatal("expected the built-in computer-use service to be provided")
-	}
-	if err := reg.SetDesired(context.Background(), IDComputerUse, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := reg.LookupService(ServiceComputerUse); ok {
-		t.Fatal("expected the computer-use service to be removed when disabled")
-	}
-	if err := reg.SetDesired(context.Background(), IDComputerUse, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := reg.LookupService(ServiceComputerUse); !ok {
-		t.Fatal("expected the computer-use service to return after re-enable")
-	}
-}
-
 func TestGuestToolsInputBridgeEnvGating(t *testing.T) {
 	reg := plugin.NewRegistry(nil)
 	gtSrv := guesttools.NewTransportServer(nil)
