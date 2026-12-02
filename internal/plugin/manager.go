@@ -1044,8 +1044,8 @@ func (m *Manager) SecretSetting(pluginID, vmName, key string) (string, error) {
 		return "", fmt.Errorf("setting %q is not a secret", key)
 	}
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	if m.state == nil {
+		m.mu.RUnlock()
 		return "", m.stateNotLoadedErr()
 	}
 	values := map[string]any(nil)
@@ -1057,10 +1057,19 @@ func (m *Manager) SecretSetting(pluginID, vmName, key string) (string, error) {
 		}
 	}
 	text, _ := values[key].(string)
+	m.mu.RUnlock()
 	if text == "" {
 		return "", errors.New("secret setting is empty")
 	}
-	return unprotectSettingSecret(text)
+	if strings.HasPrefix(text, protectedSecretPrefix) {
+		return unprotectSettingSecret(text)
+	}
+	// Versions before DPAPI protection stored secret settings as plain text.
+	// Re-save the legacy value through SetSettings so the next read is protected.
+	if err := m.SetSettings(pluginID, vmName, map[string]any{key: text}); err != nil {
+		return "", fmt.Errorf("migrate legacy secret setting %q: %w", key, err)
+	}
+	return text, nil
 }
 
 // SavedVMSettingsForPlugin returns a copy of all saved per-VM setting maps for pluginID.

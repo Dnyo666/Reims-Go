@@ -83,7 +83,10 @@ func (a *App) initPlugins() {
 			return driver.NewSidecarDriver(contrib, sup)
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.computerUseHostHandlers(mgr, pluginID)
+			a.mu.Lock()
+			current := a.pluginMgr
+			a.mu.Unlock()
+			return a.computerUseHostHandlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
