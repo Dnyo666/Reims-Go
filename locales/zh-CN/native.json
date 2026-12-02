@@ -44,7 +44,7 @@
   "network.err.packet_loopback": "独立桥接本地通道无法打开",
   "network.err.packet_peer": "转发通道连接未通过虚拟机进程身份校验",
   "network.err.legacy_transport": "旧版桥接通道需要冷启动升级：运行中先正常关机；已挂起时需确认放弃挂起状态，再重新启动",
-  "network.err.npcap_host_unsupported": "当前 Npcap 不支持宿主双向通信，请升级到 Npcap 1.83 或更高版本",
+  "network.err.npcap_host_unsupported": "当前 Npcap 不支持宿主双向通信，升级到 Npcap 1.83 或更高版本",
   "cli.resume.handing_to_window": "交给正在运行的 Reims-Go 恢复 {name}…",
   "cli.resume.spawning_tray": "在后台拉起 Reims-Go（托盘）来恢复 {name}…",
   "cli.resume.canceled": "已停止等待；{name} 仍由 Reims-Go 继续恢复",

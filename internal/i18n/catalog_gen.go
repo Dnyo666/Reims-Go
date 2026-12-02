@@ -404,7 +404,7 @@ var catalog = map[Locale]map[string]string{
 		"network.err.network_busy": "网络依赖准备或虚拟机启动正在进行，稍后重试",
 		"network.err.npcap_cancelled": "Npcap 安装已取消，原网络配置保持不变",
 		"network.err.npcap_download": "Npcap 下载失败，原网络配置保持不变",
-		"network.err.npcap_host_unsupported": "当前 Npcap 不支持宿主双向通信，请升级到 Npcap 1.83 或更高版本",
+		"network.err.npcap_host_unsupported": "当前 Npcap 不支持宿主双向通信，升级到 Npcap 1.83 或更高版本",
 		"network.err.npcap_install_check": "无法确认 Npcap 安装状态，已阻止启动；稍后重试",
 		"network.err.npcap_install_failed": "Npcap 安装未完成（退出码 {status}），原网络配置保持不变",
 		"network.err.npcap_install_pending": "Npcap 安装仍未完成，完成向导后重新应用网络",
