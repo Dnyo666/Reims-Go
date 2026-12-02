@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { windowDisplayPresets, recommendedDisplayPresets, recommendedResolution } =
+const { windowDisplayPresets, fullscreenDisplayPresets, recommendedDisplayPresets, recommendedResolution, hostDisplayAdvice, canKeepDisplayPreset } =
   await loadTestModule(`export * from './lib/format'`)
 
 function profile(width, height) {
@@ -50,6 +50,45 @@ test('native guest HiDPI metadata is preserved when scaling into a window', () =
   const preset = windowDisplayPresets(host, true).at(-1)
   assert.equal(preset.hidpi, true)
   assert.equal(preset.scaleToFit, true)
+})
+
+test('window HiDPI presets suppress only the contradictory fullscreen advice', () => {
+  const host = { ...profile(2560, 1600), fullscreen_hidpi: true, hidpi_advice: 'fullscreen' }
+  const tr = (key) => key
+  assert.equal(hostDisplayAdvice(host, tr, windowDisplayPresets(host, false)), 'hidpiTipFullscreen')
+  assert.equal(hostDisplayAdvice(host, tr, windowDisplayPresets(host, true)), undefined)
+  assert.equal(hostDisplayAdvice({ ...host, hidpi_advice: 'scale' }, tr, windowDisplayPresets(host, true)), 'hidpiTipScale')
+  assert.equal(hostDisplayAdvice({ ...host, hidpi_advice: 'unavailable' }, tr, windowDisplayPresets(host, true)), 'hidpiTipUnavailable')
+})
+
+test('fullscreen round trips return to fit presets instead of implicitly opting into scaling', () => {
+  for (const fixedModeSupported of [false, true]) {
+    const host = profile(2560, 1440)
+    const windows = windowDisplayPresets(host, fixedModeSupported)
+    const full = fullscreenDisplayPresets(host)
+    const switchMode = (resolution, borderless) => {
+      const list = borderless ? full : windows
+      return list.some((p) => canKeepDisplayPreset(p, resolution, borderless))
+        ? resolution
+        : list.find((p) => p.recommended)?.resolution ?? list[0].resolution
+    }
+    const native = switchMode('1920x1080', true)
+    assert.equal(native, '2560x1440')
+    assert.equal(switchMode(native, false), '1920x1080')
+    assert.equal(switchMode('1600x900', false), '1600x900')
+  }
+  const native = windowDisplayPresets(profile(2560, 1440), true).at(-1)
+  assert.equal(native.scaleToFit, true) // Still available for explicit window-mode selection.
+  assert.equal(canKeepDisplayPreset(native, '2560 × 1440', true), true)
+  assert.equal(canKeepDisplayPreset(native, '2560 × 1440', false), false)
+})
+
+test('new scaled window presets stay within the supported 5K bounds', () => {
+  for (const [width, height] of [[6016, 3384], [7680, 2160], [5120, 3202]]) {
+    const host = profile(width, height)
+    assert.strictEqual(windowDisplayPresets(host, true), host.display_presets)
+  }
+  assert.equal(windowDisplayPresets(profile(5120, 3200), true).at(-1).resolution, '5120x3200')
 })
 
 test('the effective target profile determines the added window resolution', () => {

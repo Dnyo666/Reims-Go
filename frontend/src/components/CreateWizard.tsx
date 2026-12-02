@@ -18,6 +18,7 @@ import {
   memorySafeLimitGB,
   parseMemoryGB,
   recommendedCPUs,
+  canKeepDisplayPreset,
   fullscreenDisplayPresets,
   FullscreenDisplayPreset,
   hidpiLooksLike,
@@ -129,6 +130,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
     start: true,
   })
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
+  const windowPresets = windowDisplayPresets(host, fixedModeSupported)
+  const fullscreenPresets = fullscreenDisplayPresets(host)
 
   const buildPayload = (): CreateOpts => {
     const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
@@ -556,14 +559,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                 title={tr('resolution')}
                 disabled={opts.graphics !== 'reims-vgpu'}
                 reason={tr('gpuSvgaReason')}
-                desc={[hostDisplayDesc(host, tr), !opts.borderless ? hostDisplayAdvice(host, tr) : undefined].filter(Boolean).join(' · ') || undefined}
+                desc={[hostDisplayDesc(host, tr), !opts.borderless ? hostDisplayAdvice(host, tr, windowPresets) : undefined].filter(Boolean).join(' · ') || undefined}
                 control={
                   <PopupSelect
                     id="vm-res"
                     label={tr('resolution')}
                     value={opts.resolution}
                     onChange={(resolution) => set({ resolution })}
-                    options={(opts.borderless ? fullscreenDisplayPresets(host) : windowDisplayPresets(host, fixedModeSupported)).map((p: FullscreenDisplayPreset) => ({
+                    options={(opts.borderless ? fullscreenPresets : windowPresets).map((p: FullscreenDisplayPreset) => ({
                       value: p.resolution,
                       label: p.label,
                       detail: [
@@ -629,8 +632,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                     label={tr('fullscreenLaunch')}
                     checked={!!opts.borderless}
                     onChange={(borderless) => {
-                      const list = borderless ? fullscreenDisplayPresets(host) : windowDisplayPresets(host, fixedModeSupported)
-                      const keep = list.some((p) => p.resolution === opts.resolution)
+                      const list = borderless ? fullscreenPresets : windowPresets
+                      const keep = list.some((p) => canKeepDisplayPreset(p, opts.resolution, borderless))
                       const fallback = list.find((p) => p.recommended)?.resolution ?? list[0]?.resolution ?? opts.resolution
                       set(keep ? { borderless } : { borderless, resolution: fallback })
                     }}
