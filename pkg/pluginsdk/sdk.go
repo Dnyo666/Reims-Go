@@ -492,6 +492,26 @@ func (s *Server) CancelDownload(ctx context.Context, id string) error {
 	return s.CallHost(ctx, "host/download.cancel", map[string]any{"id": id}, nil)
 }
 
+// ElevationResult is returned by `host/elevate.request` after the user
+// confirms both the host dialog and the Windows UAC prompt.
+type ElevationResult struct {
+	OK             bool   `json:"ok"`
+	Action         string `json:"action"`
+	ExitCode       int    `json:"exit_code,omitempty"`
+	RebootRequired bool   `json:"reboot_required,omitempty"`
+	LogoffRequired bool   `json:"logoff_required,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// RequestElevation asks the host to run one whitelisted Windows elevation
+// action (`hyperv.enable`, `hyperv.addAdminGroup`, or `sandbox.enable`)
+// after explicit user confirmation in the desktop window and Windows UAC.
+func (s *Server) RequestElevation(ctx context.Context, action string) (ElevationResult, error) {
+	var resp ElevationResult
+	err := s.CallHost(ctx, "host/elevate.request", map[string]any{"action": action}, &resp)
+	return resp, err
+}
+
 // DiscardSecret deletes the files the host materialized for ref's VM, or only
 // path when it is set. It returns how many files were removed.
 func (s *Server) DiscardSecret(ctx context.Context, ref VMRef, path string) (int, error) {

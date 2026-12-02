@@ -534,6 +534,10 @@ export function ResizeVMDiskWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['ResizeVMDiskWithDriver'](arg1, arg2, arg3);
 }
 
+export function ResolveElevationRequest(arg1, arg2) {
+  return window['go']['app']['App']['ResolveElevationRequest'](arg1, arg2);
+}
+
 export function RestartVM(arg1) {
   return window['go']['app']['App']['RestartVM'](arg1);
 }

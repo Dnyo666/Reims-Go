@@ -2,6 +2,7 @@ import { Minus, Moon, Square, Sun, X } from 'lucide-react'
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import type { WizardDraft } from './components/CreateWizard'
 import { DeleteDialog } from './components/DeleteDialog'
+import { ElevationDialog } from './components/ElevationDialog'
 import { CloneDialog } from './components/CloneDialog'
 import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { SendTextDialog } from './components/SendTextDialog'
@@ -27,7 +28,7 @@ import { Button, Tip, TooltipProvider } from './ui/controls'
 import { ConfirmDialog, Modal } from './ui/dialog'
 import { Toaster, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
-import { api, events, OnFileDrop, OnFileDropOff, WindowMinimise, WindowToggleMaximise } from './wails'
+import { api, events, OnFileDrop, OnFileDropOff, WindowMinimise, WindowToggleMaximise, type ElevationPrompt } from './wails'
 
 // Opened on demand, so each is its own chunk and stays out of the startup
 // bundle: the wizard, VM settings and affinity dialogs, first-run setup, and
@@ -98,6 +99,7 @@ export const App: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [discardSuspendTarget, setDiscardSuspendTarget] = useState<string | null>(null)
   const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
+  const [elevationQueue, setElevationQueue] = useState<ElevationPrompt[]>([])
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
@@ -1042,7 +1044,7 @@ export const App: React.FC = () => {
   // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
-    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate || closeDownloadsOpen
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate || closeDownloadsOpen || elevationQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
@@ -1076,6 +1078,8 @@ export const App: React.FC = () => {
 
   // Closing the window while a download runs asks first (beforeClose in Go).
   useEffect(() => events.onConfirmCloseDownloads(() => setCloseDownloadsOpen(true)), [])
+  // Controlled elevation request from a guest driver plugin (elevate_flow.go).
+  useEffect(() => events.onElevateRequest((req) => setElevationQueue((q) => [...q, req])), [])
 
   // Native Wails file drag-and-drop delivery into the selected VM's shared folder.
   const dropTargetRef = useRef<{ name: string; ready: boolean }>({ name: '', ready: false })
@@ -1525,6 +1529,19 @@ export const App: React.FC = () => {
             confirmLabel={tr('closeDownloadsConfirm')}
             onCancel={() => setCloseDownloadsOpen(false)}
             onConfirm={() => { setCloseDownloadsOpen(false); void api.QuitApp() }}
+          />
+        )}
+
+        {elevationQueue.length > 0 && (
+          <ElevationDialog
+            key={elevationQueue[0].id}
+            locale={locale}
+            request={elevationQueue[0]}
+            onResolve={(approved) => {
+              const active = elevationQueue[0]
+              setElevationQueue((q) => q.slice(1))
+              api.ResolveElevationRequest(active.id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
+            }}
           />
         )}
 

@@ -184,6 +184,17 @@ export interface MarketInstallProgress {
   total: number
 }
 
+export interface ElevationPrompt {
+  id: string
+  plugin_id: string
+  plugin_name: string
+  publisher?: string
+  trust?: string
+  action: string
+  needs_reboot?: boolean
+  needs_logoff?: boolean
+}
+
 export const events = {
   onHostDrop: (cb: (payload: { vm: string; drop_id: string; delivered: string[]; skipped?: string[]; mode: string }) => void) => eventsOn('reims:host-drop', cb),
   onHostDropAck: (cb: (payload: { vm: string; drop_id: string; status: string; target_kind?: string; target_label?: string; placed_names?: string[]; error?: string }) => void) => eventsOn('reims:host-drop-ack', cb),
@@ -198,6 +209,8 @@ export const events = {
   onTrayDiscardSuspend: (cb: (name: string) => void) => eventsOn('reims:tray-discard-suspend', cb),
   // Closing the window while a download runs (internal/app/app.go beforeClose).
   onConfirmCloseDownloads: (cb: () => void) => eventsOn('reims:confirm-close-downloads', cb),
+  // Controlled elevation request from a guest driver plugin (internal/app/elevate_flow.go).
+  onElevateRequest: (cb: (req: ElevationPrompt) => void) => eventsOn('reims:elevate-request', cb),
   // Renderer health watchdog & crash reporting (internal/app/ui_health.go).
   onUIPing: (cb: () => void) => eventsOn('reims:ui-ping', cb),
   emitUIPong: () => eventsEmit('reims:ui-pong'),

@@ -10,6 +10,7 @@ func (a *App) hostHandlers(mgr *plugin.Manager, pluginID string) map[string]plug
 		a.computerUseHostHandlers(mgr, pluginID),
 		a.secretHostHandlers(mgr, pluginID),
 		a.downloadHostHandlers(mgr, pluginID),
+		a.elevateHostHandlers(mgr, pluginID),
 	} {
 		for method, handler := range set {
 			out[method] = handler

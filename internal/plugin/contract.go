@@ -157,7 +157,7 @@ var GuestDriverFieldCatalog = map[string]ContractStatus{
 }
 
 // HostCapabilityCatalog lists the driver-side and Host API features added by
-// pluginApi 1.1. Stable entries are advertised as `driver.*` / `host.*`
+// pluginApi 1.1 and 1.2. Stable entries are advertised as `driver.*` / `host.*`
 // features in the Sidecar handshake.
 var HostCapabilityCatalog = map[string]ContractStatus{
 	"driver.snapshot":             ContractStable,
@@ -173,7 +173,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"host.vm.reportState":         ContractStable,
 	"driver.console":              ContractStable,
 	"host.download":               ContractStable,
-	"host.elevate.request":        ContractExperimental,
+	"host.elevate.request":        ContractStable,
 	"host.secret.materialize":     ContractStable,
 }
 

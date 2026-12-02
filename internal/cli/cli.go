@@ -45,6 +45,10 @@ func IsCommand(args []string) bool {
 }
 
 func run(args []string) (i18n.Locale, error) {
+	// The elevated helper must not read or create anything in the data folder.
+	if len(args) > 0 && args[0] == "__elevate" {
+		return i18n.Detect(), cmdElevate(args[1:])
+	}
 	fs := flag.NewFlagSet("reims-go", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	langFlag := fs.String("lang", "", "UI/CLI language: auto | zh-CN | en-US | <BCP-47> | en-XA")

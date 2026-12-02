@@ -275,6 +275,8 @@ export function ResizeVMDisk(arg1:string,arg2:string):Promise<driver.DiskResizeR
 
 export function ResizeVMDiskWithDriver(arg1:string,arg2:string,arg3:string):Promise<driver.DiskResizeResult>;
 
+export function ResolveElevationRequest(arg1:string,arg2:boolean):Promise<void>;
+
 export function RestartVM(arg1:string):Promise<void>;
 
 export function RestartVMWithDriver(arg1:string,arg2:string):Promise<void>;

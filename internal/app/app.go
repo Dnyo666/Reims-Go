@@ -151,6 +151,14 @@ type App struct {
 	// Ownership is process-scoped and disappears when the desktop process exits.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
+
+	// Plugin elevation requests (elevate_flow.go).
+	elevatePromptMu sync.Mutex
+	elevateMu       sync.Mutex
+	elevatePending  map[string]chan bool
+	elevateSeq      uint64
+	elevateEmit     func(ElevationPrompt)
+	elevateRunner   elevationRunner
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -273,6 +281,7 @@ func (a *App) shutdown(ctx context.Context) {
 		a.stopPoll()
 	}
 	tasks.cancelAll()
+	a.cancelPendingElevations()
 	stopAllVMMonitors()
 	a.stopPluginControlServer()
 	a.mu.Lock()
