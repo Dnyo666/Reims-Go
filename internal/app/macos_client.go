@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -18,6 +19,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -58,20 +61,95 @@ func enrichMacOSVMListStates(vms []driver.VMListItem) {
 	}
 }
 
+func (a *App) lockVMNetwork(name string) func() {
+	entry, _ := a.vmNetworkLocks.LoadOrStore(strings.ToLower(strings.TrimSpace(name)), &sync.Mutex{})
+	mu := entry.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (a *App) tempDir() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg == nil {
+		return ""
+	}
+	return a.cfg.TempDir()
+}
+
+func (a *App) activeQemuPath() string {
+	a.mu.Lock()
+	if a.cfg == nil {
+		a.mu.Unlock()
+		return ""
+	}
+	cfgCopy := *a.cfg
+	a.mu.Unlock()
+	active, err := rt.ResolveActive(&cfgCopy)
+	if err != nil || active == nil {
+		return ""
+	}
+	return active.QemuPath()
+}
+
+func (a *App) npcapPluginEnabled() bool {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr == nil {
+		return true
+	}
+	if mgr.Registry().IsActive(builtin.IDNpcapBridge) {
+		return true
+	}
+	return mgr.DesiredFor(builtin.IDNpcapBridge, true) && mgr.Registry().StateOf(builtin.IDNpcapBridge) != plugin.StateFailed
+}
+
 // prepareManagedVMNetwork 由所属驱动在持有虚拟机操作锁时调用。
-func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) error {
+// 仅对桥接 VM 获取共享启动锁并准备 Npcap/管理通道；NAT 与无网络 VM 零锁直通。
+func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) (release func(), err error) {
+	defer a.localizeNetworkError(&err)
 	c, err := a.client()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	d, err := c.Show(ctx, name)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	record, err := reims.ReadNetworkRecord(d.Directory)
+	if err != nil {
+		return nil, err
+	}
+	if record.Corrupt {
+		return nil, networkmsg.Error("record_invalid", nil)
+	}
+	if record.Pending {
+		return nil, networkmsg.Error("packet_pending", nil)
+	}
+	if d.NetworkMode != "bridge" {
+		if !resume {
+			a.stopPacketBridge(d.Name)
+		}
+		return nil, nil
+	}
+	if !a.npcapPluginEnabled() {
+		return nil, networkmsg.Error("plugin_disabled", nil)
+	}
+	releaseGuard, err := packetbridge.AcquireBridgeStart()
+	if err != nil {
+		return nil, err
 	}
 	if resume {
-		return a.restoreVMNetworkChannels(c, d)
+		err = a.restoreVMNetworkChannels(ctx, c, d, record)
+	} else {
+		err = a.preparePacketNetwork(ctx, c, d, record, false)
 	}
-	return a.prepareVMNetwork(c, d)
+	if err != nil {
+		releaseGuard()
+		return nil, err
+	}
+	return releaseGuard, nil
 }
 
 func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs ...string) error {
@@ -103,23 +181,19 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 }
 
 // 恢复挂起虚拟机仅重开已保存的宿主通道，不修改封存的设备参数。
-func (a *App) restoreVMNetworkChannels(c *reims.Client, d reims.VMDetail) (err error) {
-	defer a.localizeNetworkError(&err)
-	if d.NetworkMode != "bridge" {
-		return nil
-	}
-	record, err := readNetworkRecord(d.Directory)
-	if err != nil {
+func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d reims.VMDetail, record reims.NetworkRecord) error {
+	if err := a.preparePacketNetwork(ctx, c, d, record, true); err != nil {
 		return err
 	}
-	if err := a.preparePacketNetwork(a.baseCtx(), c, d, record); err != nil {
-		return err
-	}
-	if cfg, ok := guesttools.ReadVMConfig(d.Directory); ok && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 && a.guestToolsEnabled() {
+	cfg, ok := guesttools.ReadVMConfig(d.Directory)
+	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
+	if ok && hasMgmt && a.guestToolsEnabled() {
 		srv, _, err := a.ensureGuestToolsBridge()
 		if err != nil {
 			return err
 		}
+		cfg.VMDir = d.Directory
+		cfg.QEMUPath = a.activeQemuPath()
 		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
 			return err
 		}
@@ -135,8 +209,6 @@ func (a *App) InstallNpcap() (err error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -267,9 +339,13 @@ func (a *App) networkRunningVMs(ctx context.Context, c networkControlClient) ([]
 	a.mu.Unlock()
 	running := make([]string, 0)
 	for _, item := range list {
-		detail, err := c.Show(ctx, item.Name)
-		if err != nil {
-			return nil, networkmsg.Error("vm_network_check", err, "name", item.Name)
+		detail := reims.VMDetail{Directory: item.Dir}
+		if detail.Directory == "" {
+			var showErr error
+			detail, showErr = c.Show(ctx, item.Name)
+			if showErr != nil {
+				return nil, networkmsg.Error("vm_network_check", showErr, "name", item.Name)
+			}
 		}
 		if networkVMRunning(item, detail, transitions[vmKey(item.Name)]) {
 			running = append(running, item.Name)

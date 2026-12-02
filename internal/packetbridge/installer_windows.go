@@ -43,6 +43,7 @@ func runInstaller(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	_, statePath, _ := defaultGuardPaths()
 	if installerProcess == 0 {
 		verb, _ := windows.UTF16PtrFromString("runas")
 		file, _ := windows.UTF16PtrFromString(path)
@@ -54,10 +55,12 @@ func runInstaller(ctx context.Context, path string) error {
 			return networkmsg.Error("npcap_installer_open", err)
 		}
 		installerProcess = info.Process
+		recordTrackedInstaller(statePath, installerProcess, path)
 	}
 	for {
 		status, err := windows.WaitForSingleObject(installerProcess, 200)
 		if err != nil {
+			clearTrackedInstaller(statePath)
 			return err
 		}
 		if status == windows.WAIT_OBJECT_0 {
@@ -69,6 +72,7 @@ func runInstaller(ctx context.Context, path string) error {
 	err := windows.GetExitCodeProcess(installerProcess, &code)
 	_ = windows.CloseHandle(installerProcess)
 	installerProcess = 0
+	clearTrackedInstaller(statePath)
 	if err != nil {
 		return err
 	}

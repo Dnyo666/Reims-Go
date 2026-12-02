@@ -677,7 +677,8 @@ func ParseShow(name, text string) VMDetail {
 			d.ExtraArgs = v
 		}
 	}
-	d.NetworkMode = NetworkMode(d.Network, d.ExtraArgs)
+	rec, _ := ReadNetworkRecord(d.Directory)
+	d.NetworkMode = EffectiveNetworkMode(d.Network, d.ExtraArgs, rec)
 	if d.NetworkMode == "bridge" {
 		d.NetworkSummary = "Npcap"
 	}

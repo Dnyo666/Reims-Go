@@ -259,8 +259,9 @@ func (a *App) prepareCreateNetwork(ctx context.Context, c networkControlClient, 
 	if opts.NetworkMode != "bridge" {
 		return nil
 	}
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
+	if !a.npcapPluginEnabled() {
+		return networkmsg.Error("plugin_disabled", nil)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	adapters, err := packetbridge.ListAdapters(ctx)

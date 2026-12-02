@@ -320,7 +320,7 @@
   "sshForward": "SSH port forwarding",
   "sshOffDesc": "Log in to macOS over SSH from Windows",
   "sshNeedsNetwork": "Turn on the network first",
-  "sshNeedsNAT": "Port forwarding is for NAT; use the guest's LAN address with bridging",
+  "sshNeedsNAT": "Port forwarding is for NAT; other LAN devices can reach a bridged VM directly, while host-to-guest services use the Guest Tools channel",
   "audioDesc": "Plays macOS sound through Windows",
   "logLevelCustom": "Custom",
   "groupPerformance": "Performance",

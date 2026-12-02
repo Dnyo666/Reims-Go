@@ -92,8 +92,12 @@ func (d *ReimsMacOSDriver) Resume(ctx context.Context, req driver.ResumeRequest)
 
 func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, active rt.Installed, cur reims.VMDetail, extraEnv []string, stdout, stderr io.Writer) (driver.StartResult, error) {
 	if d.opts.PrepareNetwork != nil {
-		if err := d.opts.PrepareNetwork(ctx, cur.Name, true); err != nil {
+		releaseNet, err := d.opts.PrepareNetwork(ctx, cur.Name, true)
+		if err != nil {
 			return driver.StartResult{}, err
+		}
+		if releaseNet != nil {
+			defer releaseNet()
 		}
 	}
 	if stdout == nil {

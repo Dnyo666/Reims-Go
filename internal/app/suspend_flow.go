@@ -8,8 +8,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/networkmsg"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -21,8 +19,6 @@ func (a *App) SuspendVM(name string) error {
 }
 
 func (a *App) SuspendVMWithDriver(driverID, name string) error {
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
@@ -62,6 +58,7 @@ func (a *App) SuspendVMWithDriver(driverID, name string) error {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
 		stopVMMonitor(ref.Name)
+		a.stopPacketBridge(ref.Name)
 	}
 	if gt != nil {
 		gt.UnregisterVM(key)
@@ -76,13 +73,6 @@ func (a *App) ResumeVM(name string) error {
 }
 
 func (a *App) ResumeVMWithDriver(driverID, name string) error {
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
-	release, err := packetbridge.AcquireVMStart()
-	if err != nil {
-		return networkmsg.Localize(err, a.locale())
-	}
-	defer release()
 	if err := a.beginVMStart(); err != nil {
 		return err
 	}

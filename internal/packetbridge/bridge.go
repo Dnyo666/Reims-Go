@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,53 +18,264 @@ import (
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
+const bridgeSendQueueSize = 512
+
 type Config struct {
 	AdapterGUID  string
 	AdapterIndex int
 	GuestMAC     string
 	Port         int
+	SocketPath   string
 	VMDir        string
 	QEMUPath     string
-}
-type Bridge struct {
-	cfg            Config
-	translator     *translator
-	capture        *capture
-	listener       net.Listener
-	ctx            context.Context
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
-	mu             sync.Mutex
-	writeMu        sync.Mutex
-	conn           net.Conn
-	closed         bool
-	sent, received atomic.Uint64
+	Wireless     *bool
 }
 
-var peers = struct {
+// uplinkHub 按物理出口共享单一 Npcap 捕获句柄与事件驱动收包协程，避免多台 VM 复制 N 份内核流量。
+type uplinkHub struct {
+	key      string
+	guid     string
+	wireless bool
+	hostMAC  net.HardwareAddr
+	capture  *capture
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	mu       sync.RWMutex
+	bridges  map[*Bridge]bool
+}
+
+var hubRegistry = struct {
 	sync.Mutex
-	groups map[string]map[*Bridge]bool
-}{groups: map[string]map[*Bridge]bool{}}
+	byGUID map[string]*uplinkHub
+}{byGUID: map[string]*uplinkHub{}}
 
-func captureAdapter(guid string, index int) (*net.Interface, *capture, error) {
+type Bridge struct {
+	cfg                     Config
+	translator              *translator
+	hub                     *uplinkHub
+	listener                net.Listener
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	wg                      sync.WaitGroup
+	mu                      sync.Mutex
+	conn                    net.Conn
+	closed                  bool
+	sendCh                  chan []byte
+	sent, received, dropped atomic.Uint64
+}
+
+func resolveAdapter(guid string, index int, wirelessOverride *bool) (*net.Interface, bool, error) {
 	iface, err := net.InterfaceByIndex(index)
 	if err != nil || len(iface.HardwareAddr) != 6 {
-		return nil, nil, networkmsg.Error("adapter_missing", nil)
+		return nil, false, networkmsg.Error("adapter_missing", nil)
 	}
 	if iface.Flags&net.FlagUp == 0 {
-		return nil, nil, networkmsg.Error("uplink_down", nil)
+		return nil, false, networkmsg.Error("uplink_down", nil)
 	}
-	capture, err := openCapture(guid, iface.HardwareAddr.String())
-	return iface, capture, err
+	var wireless bool
+	if wirelessOverride != nil {
+		wireless = *wirelessOverride
+	} else {
+		w, err := adapterIsWireless(index)
+		if err != nil {
+			return nil, false, err
+		}
+		wireless = w
+	}
+	return iface, wireless, nil
 }
 
 // CheckAdapter 只验证所选出口可打开并激活，不发送报文或创建转发通道。
 func CheckAdapter(guid string, index int) error {
-	_, capture, err := captureAdapter(guid, index)
+	iface, wireless, err := resolveAdapter(guid, index, nil)
+	if err != nil {
+		return err
+	}
+	cap, err := openCapture(guid, iface.HardwareAddr.String(), !wireless)
 	if err == nil {
-		capture.close()
+		cap.close()
 	}
 	return err
+}
+
+func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, error) {
+	iface, wireless, err := resolveAdapter(guid, index, wirelessOverride)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(strings.TrimSpace(guid))
+	hubRegistry.Lock()
+	if existing := hubRegistry.byGUID[key]; existing != nil {
+		hubRegistry.Unlock()
+		return existing, nil
+	}
+	hubRegistry.Unlock()
+
+	cap, err := openCapture(guid, iface.HardwareAddr.String(), !wireless)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &uplinkHub{
+		key:      key,
+		guid:     guid,
+		wireless: wireless,
+		hostMAC:  append(net.HardwareAddr(nil), iface.HardwareAddr...),
+		capture:  cap,
+		ctx:      ctx,
+		cancel:   cancel,
+		bridges:  map[*Bridge]bool{},
+	}
+
+	hubRegistry.Lock()
+	if existing := hubRegistry.byGUID[key]; existing != nil {
+		hubRegistry.Unlock()
+		cancel()
+		cap.close()
+		return existing, nil
+	}
+	hubRegistry.byGUID[key] = h
+	hubRegistry.Unlock()
+
+	h.wg.Add(1)
+	go h.receive()
+	return h, nil
+}
+
+func attachBridge(h *uplinkHub, b *Bridge) {
+	hubRegistry.Lock()
+	h.mu.Lock()
+	h.bridges[b] = true
+	h.mu.Unlock()
+	hubRegistry.Unlock()
+}
+
+func releaseBridgeFromHub(h *uplinkHub, b *Bridge) {
+	if h == nil {
+		return
+	}
+	var shutdown bool
+	hubRegistry.Lock()
+	h.mu.Lock()
+	delete(h.bridges, b)
+	if len(h.bridges) == 0 && hubRegistry.byGUID[h.key] == h {
+		delete(hubRegistry.byGUID, h.key)
+		shutdown = true
+	}
+	h.mu.Unlock()
+	hubRegistry.Unlock()
+
+	if shutdown {
+		h.cancel()
+		h.capture.signalClose()
+		h.wg.Wait()
+		h.capture.close()
+	}
+}
+
+func (h *uplinkHub) snapshotBridges() []*Bridge {
+	h.mu.RLock()
+	list := make([]*Bridge, 0, len(h.bridges))
+	for b := range h.bridges {
+		list = append(list, b)
+	}
+	h.mu.RUnlock()
+	return list
+}
+
+func (h *uplinkHub) receive() {
+	defer h.wg.Done()
+	for {
+		if h.ctx.Err() != nil {
+			return
+		}
+		if err := h.capture.wait(h.ctx); err != nil {
+			if h.ctx.Err() != nil {
+				return
+			}
+		}
+		for {
+			if h.ctx.Err() != nil {
+				return
+			}
+			frame, err := h.capture.read()
+			if err != nil {
+				select {
+				case <-h.ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+				_ = h.capture.reopen()
+				break
+			}
+			if frame == nil {
+				break
+			}
+			h.dispatchInbound(frame)
+		}
+	}
+}
+
+func (h *uplinkHub) dispatchInbound(frame []byte) {
+	if len(frame) < 14 {
+		return
+	}
+	bridges := h.snapshotBridges()
+	if !h.wireless {
+		// 有线混杂模式下过滤任何本地 VM 刚注入的出站帧，防止 Npcap 回环重放。
+		src := frame[6:12]
+		for _, b := range bridges {
+			if bytes.Equal(src, b.translator.guest) {
+				return
+			}
+		}
+	}
+	for _, b := range bridges {
+		if packet, ok := b.translator.inbound(frame); ok {
+			b.enqueue(packet)
+			b.received.Add(1)
+		}
+	}
+}
+
+// forwardLocal 在同出口虚拟机之间直接做非阻塞本地转发，绝不因某台客体阻塞拖慢发送方。
+func (h *uplinkHub) forwardLocal(sender *Bridge, frame []byte) (unicastDelivered bool) {
+	bridges := h.snapshotBridges()
+	isMulticast := frame[0]&1 != 0
+	for _, peer := range bridges {
+		if peer == sender {
+			continue
+		}
+		if isMulticast || bytes.Equal(frame[:6], peer.translator.guest) {
+			peer.enqueue(append([]byte(nil), frame...))
+			if !isMulticast {
+				unicastDelivered = true
+			}
+		}
+	}
+	return unicastDelivered
+}
+
+func openBridgeListener(cfg *Config) (net.Listener, error) {
+	if cfg.SocketPath != "" {
+		if err := os.MkdirAll(filepath.Dir(cfg.SocketPath), 0o755); err != nil {
+			return nil, networkmsg.Error("packet_loopback", err)
+		}
+		_ = os.Remove(cfg.SocketPath)
+		l, err := net.Listen("unix", cfg.SocketPath)
+		if err != nil {
+			return nil, networkmsg.Error("packet_loopback", err)
+		}
+		cfg.Port = 0
+		return l, nil
+	}
+	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.Port))
+	if err != nil {
+		return nil, networkmsg.Error("packet_loopback", err)
+	}
+	cfg.Port = l.Addr().(*net.TCPAddr).Port
+	return l, nil
 }
 
 func Open(cfg Config) (*Bridge, error) {
@@ -73,33 +286,38 @@ func Open(cfg Config) (*Bridge, error) {
 	if err != nil || len(guest) != 6 || guest[0]&1 != 0 {
 		return nil, networkmsg.Error("mac_invalid", nil)
 	}
-	iface, capture, err := captureAdapter(cfg.AdapterGUID, cfg.AdapterIndex)
+	hub, err := acquireHub(cfg.AdapterGUID, cfg.AdapterIndex, cfg.Wireless)
 	if err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.Port))
+	listener, err := openBridgeListener(&cfg)
 	if err != nil {
-		capture.close()
-		return nil, networkmsg.Error("packet_loopback", err)
+		// 若 hub 尚无其他挂载，释放本次打开的 hub。
+		releaseBridgeFromHub(hub, nil)
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cfg.Port = listener.Addr().(*net.TCPAddr).Port
-	b := &Bridge{cfg: cfg, translator: newTranslator(guest, iface.HardwareAddr), capture: capture, listener: listener, ctx: ctx, cancel: cancel}
-	peers.Lock()
-	key := strings.ToLower(cfg.AdapterGUID)
-	if peers.groups[key] == nil {
-		peers.groups[key] = map[*Bridge]bool{}
+	b := &Bridge{
+		cfg:        cfg,
+		translator: newTranslator(guest, hub.hostMAC, hub.wireless),
+		hub:        hub,
+		listener:   listener,
+		ctx:        ctx,
+		cancel:     cancel,
+		sendCh:     make(chan []byte, bridgeSendQueueSize),
 	}
-	peers.groups[key][b] = true
-	peers.Unlock()
+	attachBridge(hub, b)
 	b.wg.Add(2)
 	go b.accept()
-	go b.receive()
+	go b.writeGuest()
 	return b, nil
 }
+
 func (b *Bridge) Port() int                      { return b.cfg.Port }
+func (b *Bridge) SocketPath() string             { return b.cfg.SocketPath }
 func (b *Bridge) Config() Config                 { return b.cfg }
 func (b *Bridge) Stats() (sent, received uint64) { return b.sent.Load(), b.received.Load() }
+func (b *Bridge) Dropped() uint64                { return b.dropped.Load() }
 
 // WaitConnected 等待 QEMU 重连后再通知客体链路变化，避免 DHCP 报文先于通道就绪。
 func (b *Bridge) WaitConnected(ctx context.Context) error {
@@ -136,20 +354,19 @@ func (b *Bridge) Close() {
 	}
 	b.closed = true
 	b.cancel()
-	b.listener.Close()
+	if b.listener != nil {
+		_ = b.listener.Close()
+	}
 	if b.conn != nil {
-		b.conn.Close()
+		_ = b.conn.Close()
 	}
 	b.mu.Unlock()
-	peers.Lock()
-	key := strings.ToLower(b.cfg.AdapterGUID)
-	delete(peers.groups[key], b)
-	if len(peers.groups[key]) == 0 {
-		delete(peers.groups, key)
-	}
-	peers.Unlock()
+
+	releaseBridgeFromHub(b.hub, b)
 	b.wg.Wait()
-	b.capture.close()
+	if b.cfg.SocketPath != "" {
+		_ = os.Remove(b.cfg.SocketPath)
+	}
 }
 
 func (b *Bridge) accept() {
@@ -213,76 +430,48 @@ func (b *Bridge) readGuest(conn net.Conn) {
 		if _, err := io.ReadFull(conn, frame); err != nil {
 			return
 		}
-		if !bytes.Equal(frame[6:12], b.translator.guest) {
+		if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
 			continue
 		}
-		// 同一出口的虚拟机可直接互通，出口之间的广播不会交叉。
-		peers.Lock()
-		var local []*Bridge
-		for peer := range peers.groups[strings.ToLower(b.cfg.AdapterGUID)] {
-			if peer != b {
-				local = append(local, peer)
-			}
-		}
-		peers.Unlock()
-		direct := false
-		for _, peer := range local {
-			if frame[0]&1 != 0 || bytes.Equal(frame[:6], peer.translator.guest) {
-				peer.send(frame)
-				if frame[0]&1 == 0 {
-					direct = true
-				}
-			}
-		}
-		if direct {
+		if b.hub != nil && b.hub.forwardLocal(b, frame) {
 			continue
 		}
 		packet, ok := b.translator.outbound(frame)
 		if !ok {
 			continue
 		}
-		if err := b.capture.write(packet); err == nil {
-			b.sent.Add(1)
+		if b.hub != nil && b.hub.capture != nil {
+			if err := b.hub.capture.write(packet); err == nil {
+				b.sent.Add(1)
+			}
 		}
 	}
 }
 
-func (b *Bridge) receive() {
+func (b *Bridge) enqueue(frame []byte) {
+	if b.sendCh == nil {
+		return
+	}
+	select {
+	case b.sendCh <- frame:
+	default:
+		b.dropped.Add(1)
+	}
+}
+
+func (b *Bridge) writeGuest() {
 	defer b.wg.Done()
 	for {
 		select {
 		case <-b.ctx.Done():
 			return
-		default:
-		}
-		frame, err := b.capture.read()
-		if err != nil {
-			select {
-			case <-b.ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-			_ = b.capture.reopen()
-			continue
-		}
-		if frame == nil {
-			select {
-			case <-b.ctx.Done():
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-			continue
-		}
-		if packet, ok := b.translator.inbound(frame); ok {
-			b.send(packet)
-			b.received.Add(1)
+		case frame := <-b.sendCh:
+			b.writeFrame(frame)
 		}
 	}
 }
 
-func (b *Bridge) send(frame []byte) {
-	b.writeMu.Lock()
-	defer b.writeMu.Unlock()
+func (b *Bridge) writeFrame(frame []byte) {
 	b.mu.Lock()
 	conn := b.conn
 	b.mu.Unlock()

@@ -95,7 +95,7 @@ func vmNameFromKey(key string) string {
 type App struct {
 	packetMu       sync.Mutex
 	packetBridges  map[string]*packetbridge.Bridge
-	networkMu      sync.Mutex
+	vmNetworkLocks sync.Map
 	ctx            context.Context
 	mu             sync.Mutex
 	cfg            *config.Config
@@ -210,12 +210,10 @@ func (a *App) startup(ctx context.Context) {
 		a.startIMEBridge()
 		if a.dataRootUsable() {
 			go a.registerExistingGuestTools(pollCtx)
+			go a.registerExistingPacketBridges(pollCtx)
 		}
 	}
 	go a.finishAppUpdate()
-	if a.dataRootUsable() {
-		go a.registerExistingPacketBridges(pollCtx)
-	}
 	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
@@ -435,12 +433,35 @@ func (a *App) pollVMs(ctx context.Context) {
 			_, ok := liveVMs[name]
 			return !ok
 		})
+		var stoppedBridges []string
+		for _, prev := range a.lastVMs {
+			if prev.State != "running" || prev.DriverID != driver.BuiltinReimsMacOSDriverID {
+				continue
+			}
+			key := vmKeyForDriver(prev.DriverID, prev.Name)
+			tr := a.transitions[key]
+			if tr == "starting" || tr == "resuming" {
+				continue
+			}
+			for _, cur := range vms {
+				if cur.DriverID == prev.DriverID && cur.Name == prev.Name && cur.State != "running" {
+					stoppedBridges = append(stoppedBridges, cur.Name)
+					break
+				}
+			}
+		}
 		gt := a.guestTools
 		a.lastVMs = append([]driver.VMListItem(nil), vms...)
 		a.lastVMsAt = time.Now()
 		listRecovered := a.lastVMListErr != nil
 		a.lastVMListErr = nil
 		a.mu.Unlock()
+		for _, vmName := range stoppedBridges {
+			a.stopPacketBridge(vmName)
+			if gt != nil {
+				gt.StopManagementNetwork(vmName)
+			}
+		}
 		prunePinnedPIDs(pinnedPIDs, vms)
 		prunePinnedPIDs(guideCheckedPIDs, vms)
 		guideMgr := a.getInstallGuideManager()

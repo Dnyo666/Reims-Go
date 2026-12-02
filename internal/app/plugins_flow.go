@@ -166,6 +166,12 @@ func (a *App) initPlugins() {
 		},
 		BuildGuestToolsImage: a.buildGuestToolsImage,
 		PrepareVMNetwork:     a.prepareManagedVMNetwork,
+		RestorePacketBridges: func() {
+			if a.dataRootUsable() {
+				go a.registerExistingPacketBridges(a.baseCtx())
+			}
+		},
+		StopPacketBridges: a.closePacketBridges,
 		OnInstallGuidesChanged: func() {
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)

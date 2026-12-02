@@ -14,7 +14,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
 // startHandoffTimeout bounds how long `vm start` waits for the window to
@@ -45,11 +44,6 @@ func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name s
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	release, err := packetbridge.AcquireVMStart()
-	if err != nil {
-		return err
-	}
-	defer release()
 	_, err = svc.Start(ctx, vm.Ref(), os.Stdout, os.Stderr)
 	return err
 }

@@ -20,7 +20,6 @@ export function useNetworkPlan(name: string, mode: string, uplink: string, enabl
     }
     let active = true
     let inFlight = false
-    const poll = mode === 'bridge'
     let timer: ReturnType<typeof setTimeout> | undefined
     setPlanning(true)
     const refresh = async () => {
@@ -28,19 +27,22 @@ export function useNetworkPlan(name: string, mode: string, uplink: string, enabl
       clearTimeout(timer)
       if (document.visibilityState === 'hidden') return
       inFlight = true
+      let shouldPoll = false
       try {
         const next = await api.GetVMNetworkPlan(name, mode, uplink)
         if (!active) return
         setPlan(next)
         setPlanError(null)
         setSettledKey(requestKey)
+        // 仅在 Npcap 尚未安装就绪时低频轮询等待安装向导完成；就绪后改由焦点/可见性事件按需刷新。
+        shouldPoll = mode === 'bridge' && !next.npcap_installed
       } catch (err) {
         if (active) { setPlanError(parseAppError(err)); setSettledKey(requestKey) }
       } finally {
         inFlight = false
         if (active) {
           setPlanning(false)
-          if (poll) timer = setTimeout(refresh, 2500)
+          if (shouldPoll) timer = setTimeout(refresh, 8000)
         }
       }
     }

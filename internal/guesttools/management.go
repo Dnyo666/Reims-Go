@@ -1,35 +1,95 @@
 package guesttools
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
+const maxEarlyManagementFrames = 32
+
+type managementPeerAuth func(ctx context.Context, conn net.Conn, vmDir, qemuPath string) error
+
 // managementRelay 只过滤独立管理网卡的 DHCP 响应，桥接主网卡不经过此通道。
+// 与主桥接通道执行同等级的对端身份鉴权（AF_UNIX SIO_AF_UNIX_GETPEERPID / TCP 四元组 PID + QEMU 路径 + qemu.pid）。
 type managementRelay struct {
 	out, in         net.Listener
+	outSock, inSock string
+	outPort, inPort int
+	vmDir, qemuPath string
+	authFn          managementPeerAuth
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 	mu              sync.Mutex
+	writeMu         sync.Mutex
 	outConn, inConn net.Conn
+	earlyFrames     [][]byte
 	closed          bool
 }
 
-func newManagementRelay(outPort, inPort int) (*managementRelay, error) {
-	out, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", outPort))
+func listenManagementEndpoint(sockPath string, port int) (net.Listener, string, int, error) {
+	if sockPath != "" {
+		if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+			return nil, "", 0, err
+		}
+		_ = os.Remove(sockPath)
+		l, err := net.Listen("unix", sockPath)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		return l, sockPath, 0, nil
+	}
+	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return l, "", l.Addr().(*net.TCPAddr).Port, nil
+}
+
+func newManagementRelay(outSock, inSock string, outPort, inPort int, vmDir, qemuPath string, authFn managementPeerAuth) (*managementRelay, error) {
+	if authFn == nil {
+		authFn = packetbridge.AuthorizeQEMUPeer
+	}
+	if vmDir == "" || qemuPath == "" {
+		return nil, networkmsg.Error("packet_peer", nil)
+	}
+	out, gotOutSock, gotOutPort, err := listenManagementEndpoint(outSock, outPort)
 	if err != nil {
 		return nil, err
 	}
-	in, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", inPort))
+	in, gotInSock, gotInPort, err := listenManagementEndpoint(inSock, inPort)
 	if err != nil {
-		out.Close()
+		_ = out.Close()
+		if gotOutSock != "" {
+			_ = os.Remove(gotOutSock)
+		}
 		return nil, err
 	}
-	r := &managementRelay{out: out, in: in}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &managementRelay{
+		out:      out,
+		in:       in,
+		outSock:  gotOutSock,
+		inSock:   gotInSock,
+		outPort:  gotOutPort,
+		inPort:   gotInPort,
+		vmDir:    vmDir,
+		qemuPath: qemuPath,
+		authFn:   authFn,
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+	r.wg.Add(2)
 	go r.acceptInput()
 	go r.acceptOutput()
 	return r, nil
@@ -37,8 +97,12 @@ func newManagementRelay(outPort, inPort int) (*managementRelay, error) {
 
 func (r *managementRelay) close() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
 	r.closed = true
+	r.cancel()
 	_ = r.out.Close()
 	_ = r.in.Close()
 	if r.outConn != nil {
@@ -47,54 +111,131 @@ func (r *managementRelay) close() {
 	if r.inConn != nil {
 		_ = r.inConn.Close()
 	}
+	r.earlyFrames = nil
+	r.mu.Unlock()
+
+	r.wg.Wait()
+	if r.outSock != "" {
+		_ = os.Remove(r.outSock)
+	}
+	if r.inSock != "" {
+		_ = os.Remove(r.inSock)
+	}
 }
 
 func (r *managementRelay) acceptInput() {
+	defer r.wg.Done()
+	pending := make(chan struct{}, 16)
 	for {
 		conn, err := r.in.Accept()
 		if err != nil {
 			return
 		}
-		r.mu.Lock()
-		if r.closed {
-			r.mu.Unlock()
-			conn.Close()
-			return
+		select {
+		case pending <- struct{}{}:
+			r.wg.Add(1)
+			go func() {
+				defer r.wg.Done()
+				defer func() { <-pending }()
+				r.serveInput(conn)
+			}()
+		default:
+			_ = conn.Close()
 		}
-		r.inConn = conn
-		r.mu.Unlock()
-		_, _ = io.Copy(io.Discard, conn)
-		r.mu.Lock()
-		if r.inConn == conn {
-			r.inConn = nil
-		}
-		r.mu.Unlock()
-		conn.Close()
 	}
 }
 
+func (r *managementRelay) serveInput(conn net.Conn) {
+	defer conn.Close()
+	stop := context.AfterFunc(r.ctx, func() { _ = conn.Close() })
+	defer stop()
+	authCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	if err := r.authFn(authCtx, conn, r.vmDir, r.qemuPath); err != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed || r.inConn != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.inConn = conn
+	queued := r.earlyFrames
+	r.earlyFrames = nil
+	r.mu.Unlock()
+
+	for _, pkt := range queued {
+		if !r.writePacket(conn, pkt) {
+			break
+		}
+	}
+	_, _ = io.Copy(io.Discard, conn)
+	r.mu.Lock()
+	if r.inConn == conn {
+		r.inConn = nil
+	}
+	r.mu.Unlock()
+}
+
 func (r *managementRelay) acceptOutput() {
+	defer r.wg.Done()
+	pending := make(chan struct{}, 16)
 	for {
 		conn, err := r.out.Accept()
 		if err != nil {
 			return
 		}
-		r.mu.Lock()
-		if r.closed {
-			r.mu.Unlock()
-			conn.Close()
-			return
+		select {
+		case pending <- struct{}{}:
+			r.wg.Add(1)
+			go func() {
+				defer r.wg.Done()
+				defer func() { <-pending }()
+				r.serveOutput(conn)
+			}()
+		default:
+			_ = conn.Close()
 		}
-		r.outConn = conn
-		r.mu.Unlock()
-		r.forward(conn)
-		r.mu.Lock()
-		if r.outConn == conn {
-			r.outConn = nil
-		}
-		r.mu.Unlock()
-		conn.Close()
 	}
+}
+
+func (r *managementRelay) serveOutput(conn net.Conn) {
+	defer conn.Close()
+	stop := context.AfterFunc(r.ctx, func() { _ = conn.Close() })
+	defer stop()
+	authCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	if err := r.authFn(authCtx, conn, r.vmDir, r.qemuPath); err != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed || r.outConn != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.outConn = conn
+	r.mu.Unlock()
+	r.forward(conn)
+	r.mu.Lock()
+	if r.outConn == conn {
+		r.outConn = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *managementRelay) writePacket(target net.Conn, packet []byte) bool {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	_ = target.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	for len(packet) > 0 {
+		n, err := target.Write(packet)
+		if err != nil {
+			_ = target.Close()
+			return false
+		}
+		packet = packet[n:]
+	}
+	return true
 }
 
 func (r *managementRelay) forward(conn net.Conn) {
@@ -112,22 +253,22 @@ func (r *managementRelay) forward(conn net.Conn) {
 			return
 		}
 		stripManagementRoutes(frame)
-		packet := append(size[:], frame...)
+		packet := make([]byte, 4+len(frame))
+		copy(packet[:4], size[:])
+		copy(packet[4:], frame)
 		r.mu.Lock()
 		target := r.inConn
+		if target == nil && !r.closed {
+			// 缓解 out 先于 in 连上的启动竞态，缓冲少量早期帧（含首批 DHCP 应答）待 in 就绪立即投递。
+			if len(r.earlyFrames) < maxEarlyManagementFrames {
+				r.earlyFrames = append(r.earlyFrames, packet)
+			}
+		}
 		r.mu.Unlock()
 		if target == nil {
 			continue
 		}
-		_ = target.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		for len(packet) > 0 {
-			n, err := target.Write(packet)
-			if err != nil {
-				target.Close()
-				break
-			}
-			packet = packet[n:]
-		}
+		r.writePacket(target, packet)
 	}
 }
 
@@ -187,17 +328,43 @@ func stripManagementRoutes(frame []byte) {
 	// IPv4 UDP 允许零校验和，报文长度及 IP 头不变。
 }
 
-// EnsureManagementNetwork 在界面进程重启后复用已保存端口，QEMU 自动重新连接。
+func (r *managementRelay) matches(cfg VMConfig) bool {
+	if r.vmDir != cfg.VMDir || r.qemuPath != cfg.QEMUPath {
+		return false
+	}
+	if cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" {
+		return r.outSock == cfg.ManagementOutSock && r.inSock == cfg.ManagementInSock
+	}
+	return r.outSock == "" && r.inSock == "" &&
+		(cfg.ManagementOutPort == 0 || r.outPort == cfg.ManagementOutPort) &&
+		(cfg.ManagementInPort == 0 || r.inPort == cfg.ManagementInPort)
+}
+
+// EnsureManagementNetwork 建立或复用带对端鉴权的管理网卡中继（优先 AF_UNIX，兼容旧版挂起 TCP 端口）。
 func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing := s.management[key]; existing != nil {
-		cfg.ManagementOutPort = existing.out.Addr().(*net.TCPAddr).Port
-		cfg.ManagementInPort = existing.in.Addr().(*net.TCPAddr).Port
-		return cfg, nil
+		if existing.matches(cfg) {
+			cfg.ManagementOutSock = existing.outSock
+			cfg.ManagementInSock = existing.inSock
+			cfg.ManagementOutPort = existing.outPort
+			cfg.ManagementInPort = existing.inPort
+			return cfg, nil
+		}
+		delete(s.management, key)
+		existing.close()
 	}
-	relay, err := newManagementRelay(cfg.ManagementOutPort, cfg.ManagementInPort)
+	relay, err := newManagementRelay(
+		cfg.ManagementOutSock,
+		cfg.ManagementInSock,
+		cfg.ManagementOutPort,
+		cfg.ManagementInPort,
+		cfg.VMDir,
+		cfg.QEMUPath,
+		nil,
+	)
 	if err != nil {
 		return cfg, networkmsg.Error("management_channel", err)
 	}
@@ -205,8 +372,10 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 		s.management = map[string]*managementRelay{}
 	}
 	s.management[key] = relay
-	cfg.ManagementOutPort = relay.out.Addr().(*net.TCPAddr).Port
-	cfg.ManagementInPort = relay.in.Addr().(*net.TCPAddr).Port
+	cfg.ManagementOutSock = relay.outSock
+	cfg.ManagementInSock = relay.inSock
+	cfg.ManagementOutPort = relay.outPort
+	cfg.ManagementInPort = relay.inPort
 	return cfg, nil
 }
 

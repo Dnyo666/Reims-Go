@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -179,7 +180,11 @@ func findMainNetwork(args []string) (mainNetwork, error) {
 	return n, nil
 }
 
-// NetworkMode 仅识别内置网络与管理器的 Npcap 通道，其他拓扑交由用户管理。
+func isPacketBridgeBackend(backend string) bool {
+	return packetBackendSocket(backend) != "" || packetBackendPort(backend) > 0
+}
+
+// NetworkMode 仅识别内置网络与管理器的 Npcap 通道（AF_UNIX 或兼容旧版回环 TCP），其他拓扑交由用户管理。
 func NetworkMode(enabled bool, extra string) string {
 	args, err := ShellArgs(extra)
 	if err != nil {
@@ -189,7 +194,7 @@ func NetworkMode(enabled bool, extra string) string {
 	if err != nil || (enabled && (n.backends > 0 || n.devices > 0)) {
 		return "custom"
 	}
-	if n.backends == 1 && n.devices == 1 && packetBackendPort(n.backend) > 0 && qemuField(n.device, "netdev") == PacketBridgeID {
+	if n.backends == 1 && n.devices == 1 && isPacketBridgeBackend(n.backend) && qemuField(n.device, "netdev") == PacketBridgeID {
 		return "bridge"
 	}
 	if n.backends > 0 || n.devices > 0 {
@@ -201,7 +206,27 @@ func NetworkMode(enabled bool, extra string) string {
 	return "off"
 }
 
-// BuildNetworkExtra 只替换 net0；保留其他网卡、设备与用户参数。
+// StripPacketBridgeArgs 仅剥离管理器拥有的 reimsbridge0 桥接主网卡参数，不触碰用户自定义参数。
+func StripPacketBridgeArgs(extra string) string {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return extra
+	}
+	clean := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if i+1 < len(args) {
+			if (args[i] == "-netdev" && qemuField(args[i+1], "id") == PacketBridgeID) ||
+				(args[i] == "-device" && qemuField(args[i+1], "netdev") == PacketBridgeID) {
+				i++
+				continue
+			}
+		}
+		clean = append(clean, args[i])
+	}
+	return JoinShellArgs(clean)
+}
+
+// BuildNetworkExtra 只替换 net0/reimsbridge0；保留其他网卡、设备与用户参数。
 func BuildNetworkExtra(extra, mode string) (string, error) {
 	if mode != "nat" && mode != "off" {
 		return "", networkError("mode_invalid", nil)
@@ -266,7 +291,7 @@ func VerifyNetworkCommand(command, mode string) error {
 		return nil
 	}
 	if n.backends == 1 && n.devices == 1 {
-		if mode == "bridge" && packetBackendPort(n.backend) > 0 && qemuField(n.device, "netdev") == PacketBridgeID {
+		if mode == "bridge" && isPacketBridgeBackend(n.backend) && qemuField(n.device, "netdev") == PacketBridgeID {
 			return nil
 		}
 		if mode == "nat" && strings.HasPrefix(n.backend, "user,") {
@@ -287,6 +312,13 @@ func packetBackendPort(backend string) int {
 	return port
 }
 
+func packetBackendSocket(backend string) string {
+	if !strings.HasPrefix(backend, "stream,") || qemuField(backend, "id") != PacketBridgeID || qemuField(backend, "server") != "off" || qemuField(backend, "addr.type") != "unix" {
+		return ""
+	}
+	return strings.TrimSpace(qemuField(backend, "addr.path"))
+}
+
 func PacketBridgePort(extra string) int {
 	args, err := ShellArgs(extra)
 	if err != nil {
@@ -297,6 +329,18 @@ func PacketBridgePort(extra string) int {
 		return 0
 	}
 	return packetBackendPort(main.backend)
+}
+
+func PacketBridgeSocket(extra string) string {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return ""
+	}
+	main, err := findMainNetwork(args)
+	if err != nil {
+		return ""
+	}
+	return packetBackendSocket(main.backend)
 }
 
 func MainNetworkMAC(command string) (string, error) {
@@ -315,6 +359,27 @@ func MainNetworkMAC(command string) (string, error) {
 	return value, nil
 }
 
+// PacketBridgeUnixTokens 为参数归属账本构造桥接主网卡的 AF_UNIX QEMU 参数片段，不再复制固化上游设备行。
+func PacketBridgeUnixTokens(mac, socketPath string) ([]string, error) {
+	hw, err := net.ParseMAC(strings.TrimSpace(mac))
+	if err != nil || len(hw) != 6 || hw[0]&1 != 0 {
+		return nil, networkError("mac_invalid", err)
+	}
+	socketPath = strings.TrimSpace(socketPath)
+	if socketPath == "" {
+		return nil, networkError("packet_loopback", nil)
+	}
+	netdevVal := fmt.Sprintf("stream,id=%s,server=off,addr.type=unix,addr.path=%s,reconnect-ms=1000", PacketBridgeID, escapeQEMUOptPath(socketPath))
+	if strings.ContainsAny(netdevVal, " \t") {
+		netdevVal = `"` + strings.ReplaceAll(netdevVal, `"`, `\"`) + `"`
+	}
+	return []string{
+		"-netdev", netdevVal,
+		"-device", fmt.Sprintf("virtio-net-pci,netdev=%s,id=net0,mac=%s,addr=0x3", PacketBridgeID, strings.ToLower(hw.String())),
+	}, nil
+}
+
+// BuildPacketBridgeExtra 保留用于兼容旧版调用与回归测试。
 func BuildPacketBridgeExtra(extra, generated string, port int) (string, error) {
 	if port < 1 || port > 65535 {
 		return "", networkError("packet_port", nil)

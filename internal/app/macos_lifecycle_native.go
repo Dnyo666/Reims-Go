@@ -14,8 +14,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
-	"github.com/Nwflower/reims-go/internal/networkmsg"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -187,6 +185,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // produce duplicate QEMU device IDs on upgrade.
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripPacketBridgeArgs(s)
 	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
@@ -195,13 +194,6 @@ func stripLegacyManagedExtraArgs(extraArgs string) string {
 }
 
 func (a *App) startVMLegacy(name string) error {
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
-	release, err := packetbridge.AcquireVMStart()
-	if err != nil {
-		return networkmsg.Localize(err, a.locale())
-	}
-	defer release()
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
@@ -220,8 +212,12 @@ func (a *App) startVMLegacy(name string) error {
 		return err
 	}
 	curDetail, _ := c.Show(context.Background(), name)
-	if err := a.prepareVMNetwork(c, curDetail); err != nil {
+	releaseNet, err := a.prepareManagedVMNetwork(context.Background(), name, false)
+	if err != nil {
 		return err
+	}
+	if releaseNet != nil {
+		defer releaseNet()
 	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
 		a.emitVMLog(name, "Start refused: "+err.Error())
@@ -293,6 +289,24 @@ func (a *App) startVMLegacy(name string) error {
 			}
 		}
 	} else {
+		if curDetail.NetworkMode == "bridge" {
+			if rec, rerr := reims.ReadNetworkRecord(curDetail.Directory); rerr == nil && !rec.Corrupt && !rec.Pending {
+				if mac, merr := resolveVMNetworkMAC(context.Background(), c, curDetail); merr == nil {
+					sockPath := rec.SocketPath
+					if sockPath == "" {
+						sockPath = reims.VMUnixSocketPath(curDetail.Directory, tmpDir, name, "bridge.sock")
+					}
+					if tokens, terr := reims.PacketBridgeUnixTokens(mac, sockPath); terr == nil {
+						merged := strings.TrimSpace(reims.StripPacketBridgeArgs(curDetail.ExtraArgs) + " " + strings.Join(tokens, " "))
+						if merged != curDetail.ExtraArgs {
+							if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err == nil {
+								curDetail.ExtraArgs = merged
+							}
+						}
+					}
+				}
+			}
+		}
 		a.syncGuestTools(c, name, &curDetail, a.vmDeleteEpoch(name))
 		if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
 			if env := a.inputBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name)); len(env) > 0 {
@@ -396,6 +410,7 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 		a.emitVMLog(name, "Stop error: "+err.Error())
 		return err
 	}
+	a.stopPacketBridge(name)
 	a.mu.Lock()
 	delete(a.pendingChanges, vmKey(name))
 	a.mu.Unlock()

@@ -10,7 +10,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -52,11 +51,6 @@ func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, vi
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	release, err := packetbridge.AcquireVMStart()
-	if err != nil {
-		return err
-	}
-	defer release()
 	fmt.Fprintf(os.Stderr, "Resuming %s...\n", ref.Name)
 	startAt := time.Now()
 	if _, err := svc.Resume(ctx, ref, nil, os.Stdout, os.Stderr); err != nil {

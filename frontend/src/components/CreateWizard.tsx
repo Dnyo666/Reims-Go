@@ -107,7 +107,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
     name: 'macos-tahoe',
     dir: '',
-    // 安装源与网络模式独立，离线安装也可按需选择 NAT、桥接或关闭网络。
+    // 离线安装默认关闭网络，减少恢复环境依赖；用户仍可在第 4 步改为 NAT 或桥接。
     source_mode: 'offline',
     macos: '',
     offline: true,
@@ -127,13 +127,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     borderless: false,
     capture: false,
     audio: true,
-    network: true,
-    network_mode: 'nat',
+    network: false,
+    network_mode: 'off',
     ssh_port: 0,
     logs: true,
     guest_lang: defaultGuestLang(locale),
     start: true,
   })
+  const [networkTouched, setNetworkTouched] = useState(!!draft?.opts)
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
 	const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
 	const [networkAdapters, setNetworkAdapters] = useState<VMNetworkSettings['adapters'] | null>(null)
@@ -329,6 +330,11 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                         source_mode: s.mode,
                         ...(s.mode === 'apple' ? { macos: 'tahoe' } : {}),
                         ...(s.mode === 'offline' ? { macos: releases?.[0]?.version ?? '' } : {}),
+                        ...(!networkTouched ? {
+                          network: s.mode !== 'offline',
+                          network_mode: s.mode === 'offline' ? 'off' : 'nat',
+                          ssh_port: 0,
+                        } : {}),
                       })}
                     />
                     <span className={`source-icon source-icon-${s.mode}`} aria-hidden="true"><Icon size={20} /></span>
@@ -619,8 +625,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
             <SetGroup title={tr('wizOptions')}>
               <SetRow
                 title={tr('networkTitle')}
-                desc={tr('bridgeModeDesc')}
-                control={<Segmented label={tr('networkTitle')} value={networkMode} onChange={(mode) => set({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 })} options={[{ value: 'off', label: tr('off') }, { value: 'nat', label: tr('networkNAT') }, { value: 'bridge', label: tr('networkBridge') }]} />}
+                desc={opts.source_mode === 'offline' && networkMode === 'off' ? tr('networkOfflineHint') : tr('bridgeModeDesc')}
+                control={<Segmented label={tr('networkTitle')} value={networkMode} onChange={(mode) => { setNetworkTouched(true); set({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 }) }} options={[{ value: 'off', label: tr('off') }, { value: 'nat', label: tr('networkNAT') }, { value: 'bridge', label: tr('networkBridge') }]} />}
               />
 				{networkMode === 'bridge' && <SetRow title={tr('bridgeUplink')} desc={tr('bridgeUplinkHint')} block={<div className="bridge-adapters" role="radiogroup" aria-label={tr('bridgeUplink')}>
 					<NetworkErrorNotice error={networkError} locale={locale} />

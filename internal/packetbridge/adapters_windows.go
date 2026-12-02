@@ -5,89 +5,163 @@ package packetbridge
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"sort"
-	"strconv"
+	"syscall"
+	"unsafe"
 
 	"github.com/Nwflower/reims-go/internal/networkmsg"
-	ole "github.com/go-ole/go-ole"
-	"github.com/go-ole/go-ole/oleutil"
+	"golang.org/x/sys/windows"
 )
 
-// ListAdapters 直接查询 CIM，不启动脚本或修改绑定、地址、路由。
+var (
+	iphlpapiDLL  = windows.NewLazySystemDLL("iphlpapi.dll")
+	getIfTable2  = iphlpapiDLL.NewProc("GetIfTable2")
+	getIfEntry2  = iphlpapiDLL.NewProc("GetIfEntry2")
+	freeMibTable = iphlpapiDLL.NewProc("FreeMibTable")
+)
+
+const (
+	ifMaxStringSize        = 256
+	ifMaxPhysAddrLen       = 32
+	ifTypeIEEE80211        = 71
+	ndisPhysMedWirelessLan = 1
+	ndisPhysMedNative80211 = 9
+	ifOperStatusUp         = 1
+	ifOperStatusNotPresent = 6
+	ifFlagHardware         = 0x01
+	ifFlagConnectorPresent = 0x04
+)
+
+// mibIfRow2 matches Windows SDK MIB_IF_ROW2 (1352 bytes on amd64).
+type mibIfRow2 struct {
+	InterfaceLuid               uint64
+	InterfaceIndex              uint32
+	InterfaceGuid               windows.GUID
+	Alias                       [ifMaxStringSize + 1]uint16
+	Description                 [ifMaxStringSize + 1]uint16
+	PhysicalAddressLength       uint32
+	PhysicalAddress             [ifMaxPhysAddrLen]byte
+	PermanentPhysicalAddress    [ifMaxPhysAddrLen]byte
+	Mtu                         uint32
+	Type                        uint32
+	TunnelType                  uint32
+	MediaType                   uint32
+	PhysicalMediumType          uint32
+	AccessType                  uint32
+	DirectionType               uint32
+	InterfaceAndOperStatusFlags byte
+	_                           [3]byte
+	OperStatus                  uint32
+	AdminStatus                 uint32
+	MediaConnectState           uint32
+	NetworkGuid                 windows.GUID
+	ConnectionType              uint32
+	_                           [4]byte
+	TransmitLinkSpeed           uint64
+	ReceiveLinkSpeed            uint64
+	InOctets                    uint64
+	InUcastPkts                 uint64
+	InNUcastPkts                uint64
+	InDiscards                  uint64
+	InErrors                    uint64
+	InUnknownProtos             uint64
+	InUcastOctets               uint64
+	InMulticastOctets           uint64
+	InBroadcastOctets           uint64
+	OutOctets                   uint64
+	OutUcastPkts                uint64
+	OutNUcastPkts               uint64
+	OutDiscards                 uint64
+	OutErrors                   uint64
+	OutUcastOctets              uint64
+	OutMulticastOctets          uint64
+	OutBroadcastOctets          uint64
+	OutQLen                     uint64
+}
+
+func isWirelessIfRow(row *mibIfRow2) bool {
+	return row.Type == ifTypeIEEE80211 ||
+		row.PhysicalMediumType == ndisPhysMedNative80211 ||
+		row.PhysicalMediumType == ndisPhysMedWirelessLan
+}
+
+func formatLinkSpeed(bitsPerSec uint64) string {
+	if bitsPerSec == 0 || bitsPerSec == ^uint64(0) {
+		return "0 Mbps"
+	}
+	speed := float64(bitsPerSec)
+	if speed >= 1e9 {
+		return fmt.Sprintf("%.0f Gbps", speed/1e9)
+	}
+	return fmt.Sprintf("%.0f Mbps", speed/1e6)
+}
+
+type mibIfTable2 struct {
+	NumEntries uint32
+	_          uint32
+	Table      [1]mibIfRow2
+}
+
+// ListAdapters 直接通过 Win32 IP Helper API (GetIfTable2) 枚举硬件网卡，不启动 COM/WMI，不修改宿主配置。
 func ListAdapters(ctx context.Context) ([]Adapter, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
-	if code, ok := err.(*ole.OleError); ok && code.Code() == 0x80010106 {
-		err = ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	var table *mibIfTable2
+	code, _, _ := getIfTable2.Call(uintptr(unsafe.Pointer(&table)))
+	if code != 0 {
+		return nil, networkmsg.Error("wmi_query", syscall.Errno(code), "name", "GetIfTable2")
 	}
-	if code, ok := err.(*ole.OleError); ok && code.Code() == 1 {
-		err = nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer ole.CoUninitialize()
-	unknown, err := oleutil.CreateObject("WbemScripting.SWbemLocator")
-	if err != nil {
-		return nil, err
-	}
-	defer unknown.Release()
-	locator, err := unknown.QueryInterface(ole.IID_IDispatch)
-	if err != nil {
-		return nil, err
-	}
-	defer locator.Release()
-	services, err := oleutil.CallMethod(locator, "ConnectServer", ".", `ROOT\StandardCimv2`)
-	if err != nil {
-		return nil, err
-	}
-	defer services.Clear()
-	rows, err := oleutil.CallMethod(services.ToIDispatch(), "ExecQuery", "SELECT Name,InterfaceGuid,InterfaceIndex,InterfaceDescription,InterfaceOperationalStatus,TransmitLinkSpeed FROM MSFT_NetAdapter WHERE HardwareInterface=True")
-	if err != nil {
-		return nil, networkmsg.Error("wmi_query", err, "name", "MSFT_NetAdapter")
-	}
-	defer rows.Clear()
-	result := make([]Adapter, 0)
-	err = oleutil.ForEach(rows.ToIDispatch(), func(item *ole.VARIANT) error {
-		defer item.Clear()
+	defer freeMibTable.Call(uintptr(unsafe.Pointer(table)))
+
+	rows := unsafe.Slice(&table.Table[0], table.NumEntries)
+
+	result := make([]Adapter, 0, 8)
+	for i := range rows {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		values := make(map[string]string)
-		for _, field := range []string{"Name", "InterfaceGuid", "InterfaceIndex", "InterfaceDescription", "InterfaceOperationalStatus", "TransmitLinkSpeed"} {
-			value, err := oleutil.GetProperty(item.ToIDispatch(), field)
-			if err != nil {
-				return err
-			}
-			if value.Value() != nil {
-				values[field] = fmt.Sprint(value.Value())
-			}
-			value.Clear()
+		row := &rows[i]
+		if (row.InterfaceAndOperStatusFlags&ifFlagHardware) == 0 ||
+			(row.InterfaceAndOperStatusFlags&ifFlagConnectorPresent) == 0 ||
+			row.OperStatus == ifOperStatusNotPresent {
+			continue
 		}
-		index, err := strconv.Atoi(values["InterfaceIndex"])
-		if err != nil || index <= 0 || values["InterfaceGuid"] == "" {
-			return networkmsg.Error("physical_uplink_select", err)
+		if row.InterfaceIndex == 0 {
+			continue
 		}
-		speed, _ := strconv.ParseFloat(values["TransmitLinkSpeed"], 64)
-		label := fmt.Sprintf("%.0f Mbps", speed/1e6)
-		if speed >= 1e9 {
-			label = fmt.Sprintf("%.0f Gbps", speed/1e9)
+		guid := row.InterfaceGuid.String()
+		if guid == "" {
+			continue
 		}
 		status := "Disconnected"
-		if values["InterfaceOperationalStatus"] == "1" {
+		if row.OperStatus == ifOperStatusUp {
 			status = "Up"
 		}
-		result = append(result, Adapter{Index: index, GUID: values["InterfaceGuid"], Name: values["Name"], Description: values["InterfaceDescription"], Status: status, Speed: label})
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		result = append(result, Adapter{
+			Index:       int(row.InterfaceIndex),
+			GUID:        guid,
+			Name:        windows.UTF16ToString(row.Alias[:]),
+			Description: windows.UTF16ToString(row.Description[:]),
+			Status:      status,
+			Speed:       formatLinkSpeed(row.TransmitLinkSpeed),
+			Wireless:    isWirelessIfRow(row),
+		})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Index < result[j].Index })
 	return result, ctx.Err()
+}
+
+// adapterIsWireless 通过 GetIfEntry2 单次系统调用判断指定接口是否为 WLAN 无线网卡。
+func adapterIsWireless(index int) (bool, error) {
+	if index <= 0 {
+		return false, networkmsg.Error("adapter_missing", nil)
+	}
+	var row mibIfRow2
+	row.InterfaceIndex = uint32(index)
+	code, _, _ := getIfEntry2.Call(uintptr(unsafe.Pointer(&row)))
+	if code != 0 {
+		return false, networkmsg.Error("adapter_missing", syscall.Errno(code))
+	}
+	return isWirelessIfRow(&row), nil
 }

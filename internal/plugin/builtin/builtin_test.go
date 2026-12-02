@@ -2,6 +2,9 @@ package builtin
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +179,100 @@ func TestCorePluginHiddenFromVisibleList(t *testing.T) {
 	}
 	if info, ok := reg.Info(IDCore); !ok || !info.System {
 		t.Fatalf("Info(core) = %+v, %v", info, ok)
+	}
+}
+
+func TestNpcapBridgePluginLifecycleZeroResidue(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	var restored, stopped int
+	root := t.TempDir()
+	cb := HostCallbacks{
+		GetConfig: func() config.Config { return config.Config{DataRoot: root} },
+		RestorePacketBridges: func() {
+			restored++
+		},
+		StopPacketBridges: func() {
+			stopped++
+		},
+	}
+	if err := RegisterAll(reg, cb, nil); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	reg.Reconcile(context.Background())
+
+	if !reg.IsActive(IDNpcapBridge) {
+		t.Fatal("expected builtin.network.npcap active by default")
+	}
+	if restored != 1 {
+		t.Fatalf("RestorePacketBridges calls = %d, want 1", restored)
+	}
+
+	vmDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte("[network]\nenabled = false\nmac = \"02:00:00:00:00:01\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmDir, ".reims-go-network.json"), []byte(`{"version":1,"mode":"bridge","uplink_guid":"{1111}"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	intents, err := reg.Hooks().DispatchBeforeStart(context.Background(), plugin.BeforeStartPayload{
+		VMName:    "mac",
+		VMDir:     vmDir,
+		DriverID:  IDDriverReimsMacOS,
+		ExtraArgs: "-cpu host",
+	})
+	if err != nil {
+		t.Fatalf("DispatchBeforeStart: %v", err)
+	}
+	ledger := &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}
+	res := plugin.ReconcileStartIntents("-cpu host", ledger, reg.ActivePluginIDs(), intents)
+	if !strings.Contains(res.ExtraArgs, "addr.type=unix") || !strings.Contains(res.ExtraArgs, "reimsbridge0") || !strings.Contains(res.ExtraArgs, "-cpu host") {
+		t.Fatalf("active npcap-bridge ExtraArgs = %q", res.ExtraArgs)
+	}
+	// Primary bridge NIC (addr=0x3) must always precede guest-tools-network so QEMU never assigns slot 0x3 to reimstools-nic.
+	withMgmt := plugin.ReconcileStartIntents("-cpu host", &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}, reg.ActivePluginIDs(), append(intents, plugin.StartIntent{
+		PluginID: IDGuestTools,
+		Args: []plugin.ArgFragment{{
+			PluginID: IDGuestTools,
+			Key:      "guest-tools-network",
+			Tokens:   []string{"-device", "virtio-net-pci,id=reimstools-nic,netdev=reimstools-net"},
+			Builtin:  true,
+			Priority: 79,
+		}},
+	}))
+	bridgePos := strings.Index(withMgmt.ExtraArgs, "addr=0x3")
+	mgmtPos := strings.Index(withMgmt.ExtraArgs, "reimstools-nic")
+	if bridgePos < 0 || mgmtPos < 0 || bridgePos > mgmtPos {
+		t.Fatalf("primary bridge addr=0x3 (%d) must precede reimstools-nic (%d) in %q", bridgePos, mgmtPos, withMgmt.ExtraArgs)
+	}
+	if len(ledger.Owners[IDNpcapBridge]) != 1 {
+		t.Fatalf("expected ledger owner for %s, got %+v", IDNpcapBridge, ledger.Owners)
+	}
+
+	// Disabling builtin.network.npcap must stop bridges and leave ZERO residue in ExtraArgs & ledger.
+	if err := reg.SetDesired(context.Background(), IDNpcapBridge, false); err != nil {
+		t.Fatal(err)
+	}
+	if stopped != 1 {
+		t.Fatalf("StopPacketBridges calls = %d, want 1", stopped)
+	}
+	if _, ok := reg.LookupService(ServiceNpcapBridge); ok {
+		t.Fatal("expected network.npcap service removed after disable")
+	}
+	intentsAfter, err := reg.Hooks().DispatchBeforeStart(context.Background(), plugin.BeforeStartPayload{
+		VMName:    "mac",
+		VMDir:     vmDir,
+		DriverID:  IDDriverReimsMacOS,
+		ExtraArgs: res.ExtraArgs,
+	})
+	if err != nil {
+		t.Fatalf("DispatchBeforeStart after disable: %v", err)
+	}
+	resAfter := plugin.ReconcileStartIntents(res.ExtraArgs, ledger, reg.ActivePluginIDs(), intentsAfter)
+	if resAfter.ExtraArgs != "-cpu host" {
+		t.Fatalf("disabled npcap-bridge left residue in ExtraArgs: %q", resAfter.ExtraArgs)
+	}
+	if _, ok := ledger.Owners[IDNpcapBridge]; ok {
+		t.Fatalf("disabled npcap-bridge left residue in ledger: %+v", ledger.Owners)
 	}
 }

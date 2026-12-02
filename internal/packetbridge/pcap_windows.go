@@ -3,6 +3,8 @@
 package packetbridge
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,29 +14,85 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type pcapProcs struct {
+	dll          *windows.DLL
+	create       *windows.Proc
+	setSnaplen   *windows.Proc
+	setPromisc   *windows.Proc
+	setImmediate *windows.Proc
+	activate     *windows.Proc
+	datalink     *windows.Proc
+	compile      *windows.Proc
+	setFilter    *windows.Proc
+	freeCode     *windows.Proc
+	setNonblock  *windows.Proc
+	getEvent     *windows.Proc
+	nextEx       *windows.Proc
+	sendPacket   *windows.Proc
+	close        *windows.Proc
+}
+
 type capture struct {
+	procs         *pcapProcs
 	handle        uintptr
+	event         windows.Handle
+	closeEvent    windows.Handle
 	mu            sync.Mutex
+	closed        bool
 	guid, hostMAC string
+	promisc       bool
 }
 
 var pcapLibrary struct {
 	sync.Mutex
-	dll *windows.DLL
+	procs *pcapProcs
 }
 
-func loadCaptureLibrary() (*windows.DLL, error) {
+func loadCaptureProcs() (*pcapProcs, error) {
 	pcapLibrary.Lock()
 	defer pcapLibrary.Unlock()
-	if pcapLibrary.dll == nil {
-		path := filepath.Join(os.Getenv("SystemRoot"), "System32", "Npcap", "wpcap.dll")
-		handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
-		if err != nil {
-			return nil, networkmsg.Error("npcap_missing", nil)
-		}
-		pcapLibrary.dll = &windows.DLL{Name: path, Handle: handle}
+	if pcapLibrary.procs != nil {
+		return pcapLibrary.procs, nil
 	}
-	return pcapLibrary.dll, nil
+	path := filepath.Join(os.Getenv("SystemRoot"), "System32", "Npcap", "wpcap.dll")
+	handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		return nil, networkmsg.Error("npcap_missing", nil)
+	}
+	dll := &windows.DLL{Name: path, Handle: handle}
+	find := func(name string) (*windows.Proc, error) {
+		return dll.FindProc(name)
+	}
+	p := &pcapProcs{dll: dll}
+	specs := []struct {
+		name string
+		dst  **windows.Proc
+	}{
+		{"pcap_create", &p.create},
+		{"pcap_set_snaplen", &p.setSnaplen},
+		{"pcap_set_promisc", &p.setPromisc},
+		{"pcap_set_immediate_mode", &p.setImmediate},
+		{"pcap_activate", &p.activate},
+		{"pcap_datalink", &p.datalink},
+		{"pcap_compile", &p.compile},
+		{"pcap_setfilter", &p.setFilter},
+		{"pcap_freecode", &p.freeCode},
+		{"pcap_setnonblock", &p.setNonblock},
+		{"pcap_getevent", &p.getEvent},
+		{"pcap_next_ex", &p.nextEx},
+		{"pcap_sendpacket", &p.sendPacket},
+		{"pcap_close", &p.close},
+	}
+	for _, spec := range specs {
+		proc, err := find(spec.name)
+		if err != nil {
+			_ = windows.FreeLibrary(handle)
+			return nil, networkmsg.Error("npcap_missing", err)
+		}
+		*spec.dst = proc
+	}
+	pcapLibrary.procs = p
+	return p, nil
 }
 
 // Available 每次读取实际安装状态；检测界面不加载 DLL，避免缓存句柄掩盖卸载。
@@ -60,59 +118,50 @@ func checkNpcapFile(path string) error {
 	return nil
 }
 
-//go:uintptrescapes
-func captureCall(name string, args ...uintptr) (uintptr, error) {
-	dll, err := loadCaptureLibrary()
-	if err != nil {
-		return 0, err
-	}
-	proc, err := dll.FindProc(name)
-	if err != nil {
-		return 0, err
-	}
-	r, _, _ := proc.Call(args...)
-	return r, nil
-}
-
-func openCapture(guid, hostMAC string) (*capture, error) {
+func openCaptureHandle(p *pcapProcs, guid, hostMAC string, promisc bool) (uintptr, windows.Handle, error) {
 	if err := Available(); err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	if _, err := windows.GUIDFromString(guid); err != nil {
-		return nil, networkmsg.Error("adapter_guid_invalid", nil)
+		return 0, 0, networkmsg.Error("adapter_guid_invalid", nil)
 	}
 	var message [256]byte
 	device := append([]byte(`\Device\NPF_`+guid), 0)
-	handle, err := captureCall("pcap_create", uintptr(unsafe.Pointer(&device[0])), uintptr(unsafe.Pointer(&message[0])))
-	if err != nil {
-		return nil, err
-	}
+	handle, _, _ := p.create.Call(uintptr(unsafe.Pointer(&device[0])), uintptr(unsafe.Pointer(&message[0])))
 	if handle == 0 {
-		return nil, networkmsg.Error("pcap_open", nil)
+		return 0, 0, networkmsg.Error("pcap_open", nil)
 	}
-	c := &capture{handle: handle, guid: guid, hostMAC: hostMAC}
 	success := false
 	defer func() {
 		if !success {
-			c.close()
+			_, _, _ = p.close.Call(handle)
 		}
 	}()
+	promiscVal := uintptr(0)
+	if promisc {
+		promiscVal = 1
+	}
+	// 非阻塞 + pcap_getevent 事件驱动，不再设置冗余的 pcap_set_timeout。
 	for _, setting := range []struct {
-		name  string
+		proc  *windows.Proc
 		value uintptr
-	}{{"pcap_set_snaplen", 65536}, {"pcap_set_promisc", 0}, {"pcap_set_immediate_mode", 1}, {"pcap_set_timeout", 50}} {
-		status, err := captureCall(setting.name, handle, setting.value)
-		if err != nil || int32(status) < 0 {
-			return nil, networkmsg.Error("pcap_settings", nil)
+	}{
+		{p.setSnaplen, 65536},
+		{p.setPromisc, promiscVal},
+		{p.setImmediate, 1},
+	} {
+		status, _, _ := setting.proc.Call(handle, setting.value)
+		if int32(status) < 0 {
+			return 0, 0, networkmsg.Error("pcap_settings", nil)
 		}
 	}
-	status, err := captureCall("pcap_activate", handle)
-	if err != nil || int32(status) < 0 {
-		return nil, networkmsg.Error("pcap_activate", nil)
+	status, _, _ := p.activate.Call(handle)
+	if int32(status) < 0 {
+		return 0, 0, networkmsg.Error("pcap_activate", nil)
 	}
-	link, _ := captureCall("pcap_datalink", handle)
+	link, _, _ := p.datalink.Call(handle)
 	if link != 1 {
-		return nil, networkmsg.Error("pcap_link_type", nil)
+		return 0, 0, networkmsg.Error("pcap_link_type", nil)
 	}
 	var program struct {
 		Length       uint32
@@ -120,26 +169,91 @@ func openCapture(guid, hostMAC string) (*capture, error) {
 		Instructions uintptr
 	}
 	filter := append([]byte("not ether src "+hostMAC+" and (arp or ip or ip6)"), 0)
-	status, err = captureCall("pcap_compile", handle, uintptr(unsafe.Pointer(&program)), uintptr(unsafe.Pointer(&filter[0])), 1, 0xffffffff)
-	if err != nil || int32(status) < 0 {
-		return nil, networkmsg.Error("pcap_filter_compile", nil)
+	status, _, _ = p.compile.Call(handle, uintptr(unsafe.Pointer(&program)), uintptr(unsafe.Pointer(&filter[0])), 1, 0xffffffff)
+	if int32(status) < 0 {
+		return 0, 0, networkmsg.Error("pcap_filter_compile", nil)
 	}
-	defer captureCall("pcap_freecode", uintptr(unsafe.Pointer(&program)))
-	status, err = captureCall("pcap_setfilter", handle, uintptr(unsafe.Pointer(&program)))
-	if err != nil || int32(status) < 0 {
-		return nil, networkmsg.Error("pcap_filter_apply", nil)
+	defer p.freeCode.Call(uintptr(unsafe.Pointer(&program)))
+	status, _, _ = p.setFilter.Call(handle, uintptr(unsafe.Pointer(&program)))
+	if int32(status) < 0 {
+		return 0, 0, networkmsg.Error("pcap_filter_apply", nil)
 	}
-	status, err = captureCall("pcap_setnonblock", handle, 1, uintptr(unsafe.Pointer(&message[0])))
-	if err != nil || int32(status) < 0 {
-		return nil, networkmsg.Error("pcap_nonblock", nil)
+	status, _, _ = p.setNonblock.Call(handle, 1, uintptr(unsafe.Pointer(&message[0])))
+	if int32(status) < 0 {
+		return 0, 0, networkmsg.Error("pcap_nonblock", nil)
+	}
+	ev, _, _ := p.getEvent.Call(handle)
+	if ev == 0 {
+		return 0, 0, networkmsg.Error("pcap_settings", nil)
 	}
 	success = true
-	return c, nil
+	return handle, windows.Handle(ev), nil
+}
+
+func openCapture(guid, hostMAC string, promisc bool) (*capture, error) {
+	p, err := loadCaptureProcs()
+	if err != nil {
+		return nil, err
+	}
+	handle, ev, err := openCaptureHandle(p, guid, hostMAC, promisc)
+	if err != nil {
+		return nil, err
+	}
+	closeEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_, _, _ = p.close.Call(handle)
+		return nil, err
+	}
+	return &capture{
+		procs:      p,
+		handle:     handle,
+		event:      ev,
+		closeEvent: closeEv,
+		guid:       guid,
+		hostMAC:    hostMAC,
+		promisc:    promisc,
+	}, nil
+}
+
+// wait 阻塞等待 Npcap 收包事件或关闭信号，等待期间不持有 c.mu，不阻塞出站发送。
+func (c *capture) wait(ctx context.Context) error {
+	c.mu.Lock()
+	if c.closed || c.handle == 0 || c.event == 0 {
+		c.mu.Unlock()
+		return net.ErrClosed
+	}
+	handles := [2]windows.Handle{c.event, c.closeEvent}
+	c.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		c.mu.Lock()
+		if c.closeEvent != 0 {
+			_ = windows.SetEvent(c.closeEvent)
+		}
+		c.mu.Unlock()
+	})
+	defer stop()
+
+	// 1s 上限用于兜底检查上下文与网卡状态，正常收包由 pcap_getevent 零延迟唤醒。
+	status, err := windows.WaitForMultipleObjects(handles[:], false, 1000)
+	if err != nil {
+		return err
+	}
+	if status == windows.WAIT_OBJECT_0+1 || ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	return nil
 }
 
 func (c *capture) read() ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed || c.handle == 0 {
+		return nil, net.ErrClosed
+	}
 	var header *struct {
 		Seconds      int32
 		Microseconds int32
@@ -147,10 +261,7 @@ func (c *capture) read() ([]byte, error) {
 		Original     uint32
 	}
 	var data *byte
-	status, err := captureCall("pcap_next_ex", c.handle, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&data)))
-	if err != nil {
-		return nil, err
-	}
+	status, _, _ := c.procs.nextEx.Call(c.handle, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&data)))
 	if int32(status) < 0 {
 		return nil, networkmsg.Error("pcap_disconnected", nil)
 	}
@@ -164,38 +275,64 @@ func (c *capture) read() ([]byte, error) {
 }
 
 func (c *capture) write(frame []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if len(frame) < 14 || len(frame) > 65536 {
 		return networkmsg.Error("frame_length", nil)
 	}
-	status, err := captureCall("pcap_sendpacket", c.handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
-	if err != nil || int32(status) < 0 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.handle == 0 {
+		return net.ErrClosed
+	}
+	status, _, _ := c.procs.sendPacket.Call(c.handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
+	if int32(status) < 0 {
 		return networkmsg.Error("pcap_send", nil)
 	}
 	return nil
 }
 
+func (c *capture) signalClose() {
+	c.mu.Lock()
+	c.closed = true
+	if c.closeEvent != 0 {
+		_ = windows.SetEvent(c.closeEvent)
+	}
+	c.mu.Unlock()
+}
+
 func (c *capture) close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
+	if c.closeEvent != 0 {
+		_ = windows.SetEvent(c.closeEvent)
+	}
 	if c.handle != 0 {
-		_, _ = captureCall("pcap_close", c.handle)
+		_, _, _ = c.procs.close.Call(c.handle)
 		c.handle = 0
+		c.event = 0
+	}
+	if c.closeEvent != 0 {
+		_ = windows.CloseHandle(c.closeEvent)
+		c.closeEvent = 0
 	}
 }
 
 // 网卡掉线再连接后重建捕获句柄，不重启网卡或修改宿主配置。
 func (c *capture) reopen() error {
-	replacement, err := openCapture(c.guid, c.hostMAC)
+	handle, ev, err := openCaptureHandle(c.procs, c.guid, c.hostMAC, c.promisc)
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.handle != 0 {
-		_, _ = captureCall("pcap_close", c.handle)
+	if c.closed {
+		_, _, _ = c.procs.close.Call(handle)
+		return net.ErrClosed
 	}
-	c.handle = replacement.handle
+	if c.handle != 0 {
+		_, _, _ = c.procs.close.Call(c.handle)
+	}
+	c.handle = handle
+	c.event = ev
 	return nil
 }

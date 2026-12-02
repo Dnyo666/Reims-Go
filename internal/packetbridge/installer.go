@@ -39,7 +39,7 @@ func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func() erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	release, err := AcquireVMStart()
+	release, err := AcquireNpcapInstall()
 	if err != nil {
 		return err
 	}

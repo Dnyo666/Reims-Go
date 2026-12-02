@@ -25,13 +25,39 @@ func StripGuestToolsNetworkArgs(extra string) string {
 	return JoinShellArgs(clean)
 }
 
-// GuestToolsNetworkArgs 为桥接客体建立独立管理网卡；DHCP 由界面进程移除路由和 DNS。
+func managementNICMAC(vmDir string) string {
+	hash := sha256.Sum256([]byte(strings.ToLower(strings.ReplaceAll(vmDir, "/", `\`))))
+	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", hash[0], hash[1], hash[2], hash[3], hash[4])
+}
+
+func quoteQEMUArgIfNeeded(val string) string {
+	if strings.ContainsAny(val, " \t") {
+		return `"` + strings.ReplaceAll(val, `"`, `\"`) + `"`
+	}
+	return val
+}
+
+// GuestToolsNetworkUnixArgs 为桥接客体建立基于 AF_UNIX 的独立管理网卡；DHCP 由管理器进程移除路由和 DNS。
+func GuestToolsNetworkUnixArgs(vmDir, outSock, inSock string) ([]string, error) {
+	if strings.TrimSpace(vmDir) == "" || strings.TrimSpace(outSock) == "" || strings.TrimSpace(inSock) == "" || outSock == inSock {
+		return nil, networkError("management_ports", nil)
+	}
+	mac := managementNICMAC(vmDir)
+	return []string{
+		"-netdev", "user,id=reimstools-net,ipv6=off",
+		"-device", "virtio-net-pci,id=reimstools-nic,netdev=reimstools-net,mac=" + mac,
+		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-out,path=%s,reconnect-ms=1000", escapeQEMUOptPath(outSock))),
+		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-in,path=%s,reconnect-ms=1000", escapeQEMUOptPath(inSock))),
+		"-object", "filter-redirector,id=reimstools-filter,netdev=reimstools-net,queue=tx,outdev=reimstools-out,indev=reimstools-in",
+	}, nil
+}
+
+// GuestToolsNetworkArgs 保留兼容旧版回环 TCP 管理通道参数构造。
 func GuestToolsNetworkArgs(vmDir string, outPort, inPort int) ([]string, error) {
 	if vmDir == "" || outPort <= 0 || outPort > 65535 || inPort <= 0 || inPort > 65535 || outPort == inPort {
 		return nil, networkError("management_ports", nil)
 	}
-	hash := sha256.Sum256([]byte(strings.ToLower(strings.ReplaceAll(vmDir, "/", `\`))))
-	mac := fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", hash[0], hash[1], hash[2], hash[3], hash[4])
+	mac := managementNICMAC(vmDir)
 	return []string{
 		"-netdev", "user,id=reimstools-net,ipv6=off",
 		"-device", "virtio-net-pci,id=reimstools-nic,netdev=reimstools-net,mac=" + mac,

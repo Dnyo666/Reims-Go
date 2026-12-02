@@ -62,10 +62,19 @@ func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir,
 	}
 	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, name, a.vmSharedDir(name), port)
 	if err == nil && len(networkMode) > 0 {
-		if networkMode[0] == "bridge" {
+		if networkMode[0] == "bridge" && a.npcapPluginEnabled() {
 			previousOut, previousIn := cfg.ManagementOutPort, cfg.ManagementInPort
+			previousOutSock, previousInSock := cfg.ManagementOutSock, cfg.ManagementInSock
+			if !reims.HasSuspendState(vmDir) {
+				cfg.ManagementOutSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-out.sock")
+				cfg.ManagementInSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-in.sock")
+				cfg.ManagementOutPort = 0
+				cfg.ManagementInPort = 0
+			}
+			cfg.VMDir = vmDir
+			cfg.QEMUPath = a.activeQemuPath()
 			cfg, err = srv.EnsureManagementNetwork(cfg)
-			if err == nil && (previousOut != cfg.ManagementOutPort || previousIn != cfg.ManagementInPort) {
+			if err == nil && (previousOut != cfg.ManagementOutPort || previousIn != cfg.ManagementInPort || previousOutSock != cfg.ManagementOutSock || previousInSock != cfg.ManagementInSock) {
 				err = guesttools.SaveVMConfig(vmDir, cfg)
 			}
 		} else {
@@ -234,7 +243,11 @@ func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server,
 		if err != nil || det.Directory == "" {
 			continue
 		}
-		a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch, det.NetworkMode)
+		mode := ""
+		if vm.State == "running" {
+			mode = det.NetworkMode
+		}
+		a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch, mode)
 	}
 }
 
@@ -257,7 +270,10 @@ func (a *App) registerSavedGuestToolsConfig(srv *guesttools.Server, port int, na
 		return
 	}
 	cfg.VMName = name
-	if len(networkMode) > 0 && networkMode[0] == "bridge" && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 {
+	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
+	if len(networkMode) > 0 && networkMode[0] == "bridge" && hasMgmt && a.npcapPluginEnabled() {
+		cfg.VMDir = vmDir
+		cfg.QEMUPath = a.activeQemuPath()
 		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
 			a.emitLog(name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 			return
@@ -346,13 +362,21 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail, 
 		return
 	}
 	merged := reims.StripGuestToolsNetworkArgs(cur.ExtraArgs)
-	if cur.NetworkMode == "bridge" {
-		tokens, argsErr := reims.GuestToolsNetworkArgs(cur.Directory, cfg.ManagementOutPort, cfg.ManagementInPort)
+	if cur.NetworkMode == "bridge" && a.npcapPluginEnabled() {
+		var (
+			tokens  []string
+			argsErr error
+		)
+		if cfg.ManagementOutSock != "" && cfg.ManagementInSock != "" {
+			tokens, argsErr = reims.GuestToolsNetworkUnixArgs(cur.Directory, cfg.ManagementOutSock, cfg.ManagementInSock)
+		} else {
+			tokens, argsErr = reims.GuestToolsNetworkArgs(cur.Directory, cfg.ManagementOutPort, cfg.ManagementInPort)
+		}
 		if argsErr != nil {
 			a.emitLog(name, networkmsg.Localize(argsErr, a.locale()).Error())
 			return
 		}
-		merged = strings.TrimSpace(merged + " " + reims.JoinShellArgs(tokens))
+		merged = strings.TrimSpace(merged + " " + strings.Join(tokens, " "))
 	} else {
 		srv.StopManagementNetwork(name)
 	}

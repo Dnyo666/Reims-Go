@@ -1,51 +1,4 @@
 export namespace app {
-
-	export class VMKeymapUpdate {
-		preset: string;
-		bindings: Record<string, string>;
-
-		static createFrom(source: object | string = {}) {
-			return new VMKeymapUpdate(source);
-		}
-
-		constructor(source: Partial<VMKeymapUpdate> | string = {}) {
-			if (typeof source === "string") source = JSON.parse(source) as Partial<VMKeymapUpdate>;
-			this.preset = source.preset ?? "off";
-			this.bindings = source.bindings ?? {};
-		}
-	}
-
-	export class VMKeymapStatus {
-		preset: string;
-		bindings: Record<string, string>;
-		needs_guest_tools: boolean;
-		guest_connected: boolean;
-		guest_agent_version?: number;
-		required_agent_version: number;
-		input_service_available: boolean;
-		guest_keymap_active: boolean;
-		hook_active: boolean;
-		running: boolean;
-
-		static createFrom(source: object | string = {}) {
-			return new VMKeymapStatus(source);
-		}
-
-		constructor(source: Partial<VMKeymapStatus> | string = {}) {
-			if (typeof source === "string") source = JSON.parse(source) as Partial<VMKeymapStatus>;
-			this.preset = source.preset ?? "off";
-			this.bindings = source.bindings ?? {};
-			this.needs_guest_tools = source.needs_guest_tools ?? false;
-			this.guest_connected = source.guest_connected ?? false;
-			this.guest_agent_version = source.guest_agent_version;
-			this.required_agent_version = source.required_agent_version ?? 0;
-			this.input_service_available = source.input_service_available ?? false;
-			this.guest_keymap_active = source.guest_keymap_active ?? false;
-			this.hook_active = source.hook_active ?? false;
-			this.running = source.running ?? false;
-		}
-	}
-
 	
 	export class AppState {
 	    quit_mode?: string;
@@ -236,6 +189,7 @@ export namespace app {
 	    description: string;
 	    status: string;
 	    speed: string;
+	    wireless: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new NetworkAdapter(source);
@@ -249,6 +203,7 @@ export namespace app {
 	        this.description = source["description"];
 	        this.status = source["status"];
 	        this.speed = source["speed"];
+	        this.wireless = source["wireless"];
 	    }
 	}
 	export class PendingChange {
@@ -333,11 +288,11 @@ export namespace app {
 	    enabled: boolean;
 	    available: boolean;
 	    issue?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SharedFolderInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -352,17 +307,17 @@ export namespace app {
 	export class SharedFolderSettings {
 	    required_agent_version: number;
 	    folders: SharedFolderInfo[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SharedFolderSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.required_agent_version = source["required_agent_version"];
 	        this.folders = this.convertValues(source["folders"], SharedFolderInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -515,38 +470,6 @@ export namespace app {
 	        this.live_read_error = source["live_read_error"];
 	    }
 	}
-	export class VMDisplayStatus {
-	    target_display: string;
-	    effective_display: string;
-	    fallback_to_primary: boolean;
-	    connected: boolean;
-	    displays: host.DisplayInfo[];
-	    display_presets: host.DisplayPreset[];
-	    fullscreen_hidpi: boolean;
-	    hidpi_advice: string;
-	    running: boolean;
-	    applied_live: boolean;
-	    move_error?: string;
-
-	    static createFrom(source: Partial<VMDisplayStatus> | string = {}) {
-	        return new VMDisplayStatus(source);
-	    }
-
-	    constructor(source: Partial<VMDisplayStatus> | string = {}) {
-	        const status: Partial<VMDisplayStatus> = (typeof source === "string" ? JSON.parse(source) : source) || {};
-	        this.target_display = status.target_display ?? "";
-	        this.effective_display = status.effective_display ?? "";
-	        this.fallback_to_primary = status.fallback_to_primary ?? false;
-	        this.connected = status.connected ?? false;
-	        this.displays = (status.displays || []).map(display => new host.DisplayInfo(display));
-	        this.display_presets = (status.display_presets || []).map(preset => new host.DisplayPreset(preset));
-	        this.fullscreen_hidpi = status.fullscreen_hidpi ?? false;
-	        this.hidpi_advice = status.hidpi_advice ?? "";
-	        this.running = status.running ?? false;
-	        this.applied_live = status.applied_live ?? false;
-	        this.move_error = status.move_error;
-	    }
-	}
 	export class VMAffinityUpdate {
 	    mode: string;
 	    cpus?: number[];
@@ -561,6 +484,100 @@ export namespace app {
 	        this.mode = source["mode"];
 	        this.cpus = source["cpus"];
 	        this.disable_eco_qos = source["disable_eco_qos"];
+	    }
+	}
+	export class VMDisplayStatus {
+	    target_display: string;
+	    effective_display: string;
+	    fallback_to_primary: boolean;
+	    connected: boolean;
+	    displays: host.DisplayInfo[];
+	    display_presets: host.DisplayPreset[];
+	    fullscreen_hidpi: boolean;
+	    hidpi_advice: string;
+	    running: boolean;
+	    applied_live: boolean;
+	    move_error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMDisplayStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target_display = source["target_display"];
+	        this.effective_display = source["effective_display"];
+	        this.fallback_to_primary = source["fallback_to_primary"];
+	        this.connected = source["connected"];
+	        this.displays = this.convertValues(source["displays"], host.DisplayInfo);
+	        this.display_presets = this.convertValues(source["display_presets"], host.DisplayPreset);
+	        this.fullscreen_hidpi = source["fullscreen_hidpi"];
+	        this.hidpi_advice = source["hidpi_advice"];
+	        this.running = source["running"];
+	        this.applied_live = source["applied_live"];
+	        this.move_error = source["move_error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VMKeymapStatus {
+	    preset: string;
+	    bindings: Record<string, string>;
+	    needs_guest_tools: boolean;
+	    guest_connected: boolean;
+	    guest_agent_version?: number;
+	    required_agent_version: number;
+	    guest_keymap_active: boolean;
+	    input_service_available: boolean;
+	    hook_active: boolean;
+	    running: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMKeymapStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preset = source["preset"];
+	        this.bindings = source["bindings"];
+	        this.needs_guest_tools = source["needs_guest_tools"];
+	        this.guest_connected = source["guest_connected"];
+	        this.guest_agent_version = source["guest_agent_version"];
+	        this.required_agent_version = source["required_agent_version"];
+	        this.guest_keymap_active = source["guest_keymap_active"];
+	        this.input_service_available = source["input_service_available"];
+	        this.hook_active = source["hook_active"];
+	        this.running = source["running"];
+	    }
+	}
+	export class VMKeymapUpdate {
+	    preset: string;
+	    bindings: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMKeymapUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preset = source["preset"];
+	        this.bindings = source["bindings"];
 	    }
 	}
 	export class VMNetworkPlan {
@@ -632,9 +649,9 @@ export namespace app {
 	    disk_actual_bytes: number;
 	    disk_virtual_bytes: number;
 	    disk_format?: string;
-	    disk_backing_depth?: number;
 	    disk_extended_l2?: boolean;
 	    disk_snapshot_count?: number;
+	    disk_backing_depth?: number;
 	    disk_backing_broken?: boolean;
 	    disk_backing_depth_warn?: boolean;
 	    uptime_seconds: number;
@@ -659,9 +676,9 @@ export namespace app {
 	        this.disk_actual_bytes = source["disk_actual_bytes"];
 	        this.disk_virtual_bytes = source["disk_virtual_bytes"];
 	        this.disk_format = source["disk_format"];
-	        this.disk_backing_depth = source["disk_backing_depth"];
 	        this.disk_extended_l2 = source["disk_extended_l2"];
 	        this.disk_snapshot_count = source["disk_snapshot_count"];
+	        this.disk_backing_depth = source["disk_backing_depth"];
 	        this.disk_backing_broken = source["disk_backing_broken"];
 	        this.disk_backing_depth_warn = source["disk_backing_depth_warn"];
 	        this.uptime_seconds = source["uptime_seconds"];
@@ -1127,6 +1144,7 @@ export namespace host {
 	    }
 	}
 	export class Report {
+	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
 	    logical_cpus: number;
@@ -1151,7 +1169,6 @@ export namespace host {
 	    commit_limit_gb: number;
 	    data_root: string;
 	    data_root_drive_type?: string;
-	    defender_realtime_active?: boolean;
 	    deep_backing_chains?: BackingChainIssue[];
 	    free_disk_gb: number;
 	    whpx: string;
@@ -1175,6 +1192,7 @@ export namespace host {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
 	        this.logical_cpus = source["logical_cpus"];
@@ -1199,7 +1217,6 @@ export namespace host {
 	        this.commit_limit_gb = source["commit_limit_gb"];
 	        this.data_root = source["data_root"];
 	        this.data_root_drive_type = source["data_root_drive_type"];
-	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.deep_backing_chains = this.convertValues(source["deep_backing_chains"], BackingChainIssue);
 	        this.free_disk_gb = source["free_disk_gb"];
 	        this.whpx = source["whpx"];
@@ -1345,6 +1362,24 @@ export namespace plugin {
 	        this.seeds = source["seeds"];
 	    }
 	}
+	export class ThemeLayout {
+	    sidebarPosition?: string;
+	    sidebarMode?: string;
+	    density?: string;
+	    titlebar?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeLayout(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sidebarPosition = source["sidebarPosition"];
+	        this.sidebarMode = source["sidebarMode"];
+	        this.density = source["density"];
+	        this.titlebar = source["titlebar"];
+	    }
+	}
 	export class ThemeDecorationState {
 	    when: string;
 	    asset?: string;
@@ -1402,24 +1437,6 @@ export namespace plugin {
 		    }
 		    return a;
 		}
-	}
-	export class ThemeLayout {
-	    sidebarPosition?: string;
-	    sidebarMode?: string;
-	    density?: string;
-	    titlebar?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeLayout(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.sidebarPosition = source["sidebarPosition"];
-	        this.sidebarMode = source["sidebarMode"];
-	        this.density = source["density"];
-	        this.titlebar = source["titlebar"];
-	    }
 	}
 	export class ThemeFont {
 	    family: string;
@@ -1535,7 +1552,7 @@ export namespace plugin {
 	    uiScript?: string;
 	    layout?: ThemeLayout;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeContribution(source);
 	    }
@@ -1689,11 +1706,11 @@ export namespace plugin {
 	    pluginApi?: string;
 	    uiApi?: string;
 	    bridgeApi?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Engines(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this["reims-go"] = source["reims-go"];
@@ -1719,6 +1736,50 @@ export namespace plugin {
 	        this.declared = source["declared"];
 	        this.size_bytes = source["size_bytes"];
 	    }
+	}
+	export class ImageSourceContribution {
+	    id: string;
+	    title: LocalizedText;
+	    description?: LocalizedText;
+	    order?: number;
+	    entry?: string;
+	    height?: number;
+	    native?: string;
+	    pluginId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImageSourceContribution(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.description = this.convertValues(source["description"], LocalizedText);
+	        this.order = source["order"];
+	        this.entry = source["entry"];
+	        this.height = source["height"];
+	        this.native = source["native"];
+	        this.pluginId = source["pluginId"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	
 	export class MarketKindFacet {
@@ -2001,50 +2062,6 @@ export namespace plugin {
 	        this.pluginId = source["pluginId"];
 	    }
 	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ImageSourceContribution {
-	    id: string;
-	    title: LocalizedText;
-	    description?: LocalizedText;
-	    order?: number;
-	    entry?: string;
-	    height?: number;
-	    native?: string;
-	    pluginId?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ImageSourceContribution(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.title = this.convertValues(source["title"], LocalizedText);
-	        this.description = this.convertValues(source["description"], LocalizedText);
-	        this.order = source["order"];
-	        this.entry = source["entry"];
-	        this.height = source["height"];
-	        this.native = source["native"];
-	        this.pluginId = source["pluginId"];
-	    }
-
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2544,6 +2561,7 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	
 	
 	
 	

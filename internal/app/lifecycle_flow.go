@@ -8,8 +8,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/networkmsg"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -124,13 +122,6 @@ func (a *App) StartVMWithDriver(driverID, name string) error {
 	if vm.State == "suspended" {
 		return a.ResumeVMWithDriver(ref.DriverID, ref.Name)
 	}
-	a.networkMu.Lock()
-	defer a.networkMu.Unlock()
-	release, err := packetbridge.AcquireVMStart()
-	if err != nil {
-		return networkmsg.Localize(err, a.locale())
-	}
-	defer release()
 	key := ref.Key()
 	detail := vm
 	a.mu.Lock()
@@ -206,6 +197,9 @@ func (a *App) stopVMWithDriverCtx(ctx context.Context, driverID, name string, fo
 		delete(a.transitions, key)
 		a.mu.Unlock()
 		return err
+	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.stopPacketBridge(ref.Name)
 	}
 	a.mu.Lock()
 	delete(a.pendingChanges, key)

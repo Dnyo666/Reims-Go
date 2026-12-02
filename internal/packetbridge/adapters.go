@@ -8,4 +8,5 @@ type Adapter struct {
 	Description string `json:"description"`
 	Status      string `json:"status"`
 	Speed       string `json:"speed"`
+	Wireless    bool   `json:"wireless"`
 }
