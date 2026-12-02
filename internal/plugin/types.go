@@ -15,7 +15,7 @@ import (
 
 const (
 	// PluginAPIVersion is the host plugin API contract version (SemVer).
-	PluginAPIVersion = "1.0.0"
+	PluginAPIVersion = "1.1.0"
 	// UIAPIVersion is the frontend UI contract version (SemVer); the contract
 	// itself lives in frontend/src/styles/ui-contract.ts (§5.1, §6.3).
 	UIAPIVersion = "2.0.0"
@@ -304,6 +304,7 @@ func (m Manifest) InferTier(isBuiltin bool) Tier {
 // Contributes enumerates all extension-point declarations in plugin.json (§4.2).
 type Contributes struct {
 	Themes         []ThemeContribution         `json:"themes,omitempty"`
+	Channels       []ChannelContribution       `json:"channels,omitempty"`
 	UIScripts      []UIScriptContribution      `json:"uiScripts,omitempty"`
 	Locales        []LocaleContribution        `json:"locales,omitempty"`
 	InputFilters   []InputFilterContribution   `json:"inputFilters,omitempty"`
@@ -326,6 +327,14 @@ type Contributes struct {
 	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
 }
 
+// ChannelContribution declares a framed message channel exposed through
+// `reims-go plugin connect`. The host validates the declaration before it
+// forwards any client data to the Sidecar.
+type ChannelContribution struct {
+	ID      string `json:"id"`
+	Framing string `json:"framing"`
+}
+
 // DownloaderContribution registers a pluggable file/region downloader (Builtin or L3 Sidecar).
 type DownloaderContribution struct {
 	ID       string        `json:"id"`
@@ -336,25 +345,25 @@ type DownloaderContribution struct {
 
 // ThemeContribution describes a L1 token/style theme or tier-3 interactive theme (§5.1).
 type ThemeContribution struct {
-	ID           string                 `json:"id"`
-	Name         LocalizedText          `json:"name"`
-	Description  LocalizedText          `json:"description,omitempty"`
-	Appearance   string                 `json:"appearance,omitempty"` // "light" | "dark" | "both"
-	Seeds        map[string]string      `json:"seeds,omitempty"`
-	Schemes      []ThemeScheme          `json:"schemes,omitempty"`
-	DeriveRules  []TokenDeriveRule      `json:"deriveRules,omitempty"`
-	Tokens       map[string]string      `json:"tokens,omitempty"`
-	DarkTokens   map[string]string      `json:"darkTokens,omitempty"`
-	Fonts        []ThemeFont            `json:"fonts,omitempty"`
-	Icons        map[string]string      `json:"icons,omitempty"`
-	BrandMark    string                 `json:"brandMark,omitempty"`
-	Background   string                 `json:"background,omitempty"`
-	Sounds       map[string]string      `json:"sounds,omitempty"`
-	Stylesheet   string                 `json:"stylesheet,omitempty"` // relative path inside package
-	Decorations  []ThemeDecoration      `json:"decorations,omitempty"`
-	UIScript     string                 `json:"uiScript,omitempty"` // requires ui:script
-	Layout       *ThemeLayout           `json:"layout,omitempty"`
-	PluginID     string                 `json:"pluginId,omitempty"`
+	ID          string            `json:"id"`
+	Name        LocalizedText     `json:"name"`
+	Description LocalizedText     `json:"description,omitempty"`
+	Appearance  string            `json:"appearance,omitempty"` // "light" | "dark" | "both"
+	Seeds       map[string]string `json:"seeds,omitempty"`
+	Schemes     []ThemeScheme     `json:"schemes,omitempty"`
+	DeriveRules []TokenDeriveRule `json:"deriveRules,omitempty"`
+	Tokens      map[string]string `json:"tokens,omitempty"`
+	DarkTokens  map[string]string `json:"darkTokens,omitempty"`
+	Fonts       []ThemeFont       `json:"fonts,omitempty"`
+	Icons       map[string]string `json:"icons,omitempty"`
+	BrandMark   string            `json:"brandMark,omitempty"`
+	Background  string            `json:"background,omitempty"`
+	Sounds      map[string]string `json:"sounds,omitempty"`
+	Stylesheet  string            `json:"stylesheet,omitempty"` // relative path inside package
+	Decorations []ThemeDecoration `json:"decorations,omitempty"`
+	UIScript    string            `json:"uiScript,omitempty"` // requires ui:script
+	Layout      *ThemeLayout      `json:"layout,omitempty"`
+	PluginID    string            `json:"pluginId,omitempty"`
 }
 
 // ThemeScheme is a named seed-color preset inside a theme pack.
@@ -387,12 +396,12 @@ type ThemeFont struct {
 
 // ThemeDecoration defines a declarative state-driven sprite/frame decoration anchored to a slot.
 type ThemeDecoration struct {
-	ID      string                  `json:"id"`
-	Slot    string                  `json:"slot"` // e.g. "sidebar.footer", "vm.preview.br"
-	Width   int                     `json:"width,omitempty"`
-	Height  int                     `json:"height,omitempty"`
-	Alt     LocalizedText           `json:"alt,omitempty"`
-	States  []ThemeDecorationState  `json:"states"`
+	ID     string                 `json:"id"`
+	Slot   string                 `json:"slot"` // e.g. "sidebar.footer", "vm.preview.br"
+	Width  int                    `json:"width,omitempty"`
+	Height int                    `json:"height,omitempty"`
+	Alt    LocalizedText          `json:"alt,omitempty"`
+	States []ThemeDecorationState `json:"states"`
 }
 
 // ThemeDecorationState maps a state expression (e.g. "vmState==running") to a static/animated asset.
@@ -469,16 +478,16 @@ type ResolvedLocalePack struct {
 
 // InputFilterContribution declares a host-side input filter rule (§5.4).
 type InputFilterContribution struct {
-	ID          string        `json:"id"`
-	Event       string        `json:"event"`               // "mouse_wheel"
-	Axis        string        `json:"axis,omitempty"`      // "vertical" | "horizontal" | "both"
-	Transform   string        `json:"transform"`           // "invert"
-	Scope       string        `json:"scope"`               // "vm_foreground"
-	SettingKey  string        `json:"settingKey,omitempty"` // VM-scoped boolean key
-	HorizKey    string        `json:"horizontalKey,omitempty"`
-	VertKey     string        `json:"verticalKey,omitempty"`
-	Name        LocalizedText `json:"name,omitempty"`
-	PluginID    string        `json:"pluginId,omitempty"`
+	ID         string        `json:"id"`
+	Event      string        `json:"event"`                // "mouse_wheel"
+	Axis       string        `json:"axis,omitempty"`       // "vertical" | "horizontal" | "both"
+	Transform  string        `json:"transform"`            // "invert"
+	Scope      string        `json:"scope"`                // "vm_foreground"
+	SettingKey string        `json:"settingKey,omitempty"` // VM-scoped boolean key
+	HorizKey   string        `json:"horizontalKey,omitempty"`
+	VertKey    string        `json:"verticalKey,omitempty"`
+	Name       LocalizedText `json:"name,omitempty"`
+	PluginID   string        `json:"pluginId,omitempty"`
 }
 
 // VMTemplateContribution contributes a VM creation preset.
@@ -493,34 +502,34 @@ type VMTemplateContribution struct {
 
 // RuntimeSourceContribution contributes an additional runtime download mirror/source.
 type RuntimeSourceContribution struct {
-	ID          string        `json:"id"`
-	Kind        string        `json:"kind"`
-	Name        LocalizedText `json:"name"`
-	IndexURL    string        `json:"indexUrl"`
-	Channel     string        `json:"channel,omitempty"`
-	License     string        `json:"license,omitempty"`
-	Publisher   string        `json:"publisher,omitempty"`
-	PluginID    string        `json:"pluginId,omitempty"`
+	ID        string        `json:"id"`
+	Kind      string        `json:"kind"`
+	Name      LocalizedText `json:"name"`
+	IndexURL  string        `json:"indexUrl"`
+	Channel   string        `json:"channel,omitempty"`
+	License   string        `json:"license,omitempty"`
+	Publisher string        `json:"publisher,omitempty"`
+	PluginID  string        `json:"pluginId,omitempty"`
 }
 
 // RuntimeKindContribution registers a new runtime kind (e.g. "qemu-ovmf").
 type RuntimeKindContribution struct {
-	Kind           string        `json:"kind"`
-	Name           LocalizedText `json:"name"`
-	Description    LocalizedText `json:"description,omitempty"`
-	RequiredFiles  []string      `json:"requiredFiles,omitempty"`
-	DefaultAPIVer  string        `json:"defaultApiVersion,omitempty"`
-	PluginID       string        `json:"pluginId,omitempty"`
+	Kind          string        `json:"kind"`
+	Name          LocalizedText `json:"name"`
+	Description   LocalizedText `json:"description,omitempty"`
+	RequiredFiles []string      `json:"requiredFiles,omitempty"`
+	DefaultAPIVer string        `json:"defaultApiVersion,omitempty"`
+	PluginID      string        `json:"pluginId,omitempty"`
 }
 
 // RuntimePackContribution declares an archive/binary runtime package inside a plugin.
 type RuntimePackContribution struct {
-	Kind       string   `json:"kind"`
-	Version    string   `json:"version"`
-	RuntimeAPI string   `json:"runtimeApi"`
+	Kind         string   `json:"kind"`
+	Version      string   `json:"version"`
+	RuntimeAPI   string   `json:"runtimeApi"`
 	Capabilities []string `json:"capabilities,omitempty"`
-	Dir        string   `json:"dir,omitempty"`
-	PluginID   string   `json:"pluginId,omitempty"`
+	Dir          string   `json:"dir,omitempty"`
+	PluginID     string   `json:"pluginId,omitempty"`
 }
 
 // GuestDriverContribution declares a guest VM driver provided by an L3 Sidecar or builtin.
@@ -649,28 +658,28 @@ type DiagnosticsContribution struct {
 
 // SettingsSchema is a JSON Schema subset with Reims-Go extensions (§6.2).
 type SettingsSchema struct {
-	Title      LocalizedText               `json:"title,omitempty"`
-	Group      string                      `json:"x-group,omitempty"` // e.g. "keyboard", "collaboration"
-	Scope      string                      `json:"x-scope,omitempty"` // "app" | "vm"
-	Properties map[string]SettingProperty  `json:"properties"`
-	Order      []string                    `json:"x-order,omitempty"`
+	Title      LocalizedText              `json:"title,omitempty"`
+	Group      string                     `json:"x-group,omitempty"` // e.g. "keyboard", "collaboration"
+	Scope      string                     `json:"x-scope,omitempty"` // "app" | "vm"
+	Properties map[string]SettingProperty `json:"properties"`
+	Order      []string                   `json:"x-order,omitempty"`
 }
 
 // SettingProperty describes one configurable field.
 type SettingProperty struct {
-	Type        string            `json:"type"` // "boolean" | "string" | "number" | "integer"
-	Title       LocalizedText     `json:"title"`
-	Description LocalizedText     `json:"description,omitempty"`
-	Default     any               `json:"default,omitempty"`
-	Enum        []string          `json:"enum,omitempty"`
-	EnumLabels  []LocalizedText   `json:"x-enumLabels,omitempty"`
-	Minimum     *float64          `json:"minimum,omitempty"`
-	Maximum     *float64          `json:"maximum,omitempty"`
-	Secret      bool              `json:"x-secret,omitempty"`
-	Effect      string            `json:"x-effect,omitempty"` // "immediate" | "next_start"
-	Scope       string            `json:"x-scope,omitempty"`  // "app" | "vm"
-	Group       string            `json:"x-group,omitempty"`  // VM settings section id
-	Required    bool              `json:"required,omitempty"`
+	Type        string          `json:"type"` // "boolean" | "string" | "number" | "integer"
+	Title       LocalizedText   `json:"title"`
+	Description LocalizedText   `json:"description,omitempty"`
+	Default     any             `json:"default,omitempty"`
+	Enum        []string        `json:"enum,omitempty"`
+	EnumLabels  []LocalizedText `json:"x-enumLabels,omitempty"`
+	Minimum     *float64        `json:"minimum,omitempty"`
+	Maximum     *float64        `json:"maximum,omitempty"`
+	Secret      bool            `json:"x-secret,omitempty"`
+	Effect      string          `json:"x-effect,omitempty"` // "immediate" | "next_start"
+	Scope       string          `json:"x-scope,omitempty"`  // "app" | "vm"
+	Group       string          `json:"x-group,omitempty"`  // VM settings section id
+	Required    bool            `json:"required,omitempty"`
 }
 
 // PermissionLevel categorizes permission risk (§7.1).
@@ -697,7 +706,7 @@ func ClassifyPermission(perm string) PermissionLevel {
 		return PermLow
 	case "vm:intent", "runtime:source", "ui:slot", "input:filter", "fs:pick":
 		return PermMedium
-	case "driver:vm", "runtime:provider", "process:spawn", "vm:control",
+	case "driver:vm", "runtime:provider", "process:spawn", "vm:control", "vm:screen",
 		"qmp:write", "fs:vm_dir", "fs:shared", "host:clipboard", "ui:script":
 		return PermHigh
 	}

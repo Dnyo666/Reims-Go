@@ -33,6 +33,7 @@ const (
 	IDClipboard        = "builtin.bridge.clipboard"
 	IDInput            = "builtin.input"
 	IDNpcapBridge      = "builtin.network.npcap"
+	IDComputerUse      = "builtin.computer-use"
 )
 
 // Service names provided by builtin extensions.
@@ -40,6 +41,7 @@ const (
 	ServiceGuestToolsTransport = "guest-tools.transport"
 	ServiceHostInput           = "host.input"
 	ServiceNpcapBridge         = "network.npcap"
+	ServiceComputerUse         = "computer-use.console"
 )
 
 // HostCallbacks connects builtin extensions to host runtime services without
@@ -95,6 +97,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 		defClipboard(ver, cb, desiredFn),
 		defInput(ver, cb, desiredFn),
 		defNpcapBridge(ver, cb, desiredFn),
+		defComputerUse(ver, desiredFn),
 		defDownloaderParallel(ver, cb, desiredFn),
 	}
 	for _, d := range defs {

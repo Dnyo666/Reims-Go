@@ -123,16 +123,16 @@ var (
 	reSVGJavascriptURI = regexp.MustCompile(`(?i)javascript\s*:`)
 	reSVGForeignObject = regexp.MustCompile(`(?i)<\s*foreignobject\b`)
 
-	reJSWailsGo        = regexp.MustCompile(`(?i)\b(?:window|globalThis|self|parent|top)\s*(?:\.\s*go\b|\[\s*['"]go['"]\s*\])`)
-	reJSWailsRuntime   = regexp.MustCompile(`(?i)\b(?:window|globalThis|self|parent|top)\s*(?:\.\s*runtime\b|\[\s*['"]runtime['"]\s*\])`)
-	reJSEval           = regexp.MustCompile(`\beval\s*\(`)
-	reJSNewFunction    = regexp.MustCompile(`\bnew\s+Function\s*\(`)
-	reJSFunctionCall   = regexp.MustCompile(`(?:^|[^.\w$])Function\s*\(`)
-	reJSDocCookie      = regexp.MustCompile(`\bdocument\s*\.\s*cookie\b`)
-	reJSDocWrite       = regexp.MustCompile(`\bdocument\s*\.\s*write(?:ln)?\s*\(`)
-	reJSScriptTag      = regexp.MustCompile(`(?i)<\s*script\b`)
-	reJSCreateScript   = regexp.MustCompile(`(?i)\bcreateElement\s*\(\s*['"]script['"]\s*\)`)
-	reJSNetworkCall    = regexp.MustCompile(`\b(?:fetch\s*\(|XMLHttpRequest\b|WebSocket\b|EventSource\b|navigator\s*\.\s*sendBeacon\s*\()`)
+	reJSWailsGo      = regexp.MustCompile(`(?i)\b(?:window|globalThis|self|parent|top)\s*(?:\.\s*go\b|\[\s*['"]go['"]\s*\])`)
+	reJSWailsRuntime = regexp.MustCompile(`(?i)\b(?:window|globalThis|self|parent|top)\s*(?:\.\s*runtime\b|\[\s*['"]runtime['"]\s*\])`)
+	reJSEval         = regexp.MustCompile(`\beval\s*\(`)
+	reJSNewFunction  = regexp.MustCompile(`\bnew\s+Function\s*\(`)
+	reJSFunctionCall = regexp.MustCompile(`(?:^|[^.\w$])Function\s*\(`)
+	reJSDocCookie    = regexp.MustCompile(`\bdocument\s*\.\s*cookie\b`)
+	reJSDocWrite     = regexp.MustCompile(`\bdocument\s*\.\s*write(?:ln)?\s*\(`)
+	reJSScriptTag    = regexp.MustCompile(`(?i)<\s*script\b`)
+	reJSCreateScript = regexp.MustCompile(`(?i)\bcreateElement\s*\(\s*['"]script['"]\s*\)`)
+	reJSNetworkCall  = regexp.MustCompile(`\b(?:fetch\s*\(|XMLHttpRequest\b|WebSocket\b|EventSource\b|navigator\s*\.\s*sendBeacon\s*\()`)
 )
 
 // ScanArchive extracts archivePath into a temporary directory under tmpParentDir
@@ -869,6 +869,9 @@ func describePermission(perm string) (LocalizedText, LocalizedText) {
 	case "vm:control":
 		return LocalizedText{ZhCN: "控制虚拟机启停", EnUS: "Control VM power state"},
 			LocalizedText{ZhCN: "可以启动、停止或重启你的虚拟机。", EnUS: "Can start, stop, or reboot your virtual machines."}
+	case "vm:screen":
+		return LocalizedText{ZhCN: "读取虚拟机屏幕", EnUS: "Read VM screen"},
+			LocalizedText{ZhCN: "可截取运行中虚拟机的屏幕内容。", EnUS: "Can capture the screen of a running virtual machine."}
 	case "qmp:write":
 		return LocalizedText{ZhCN: "向 QEMU 发送写命令", EnUS: "Send QEMU QMP write commands"},
 			LocalizedText{ZhCN: "可向运行中的 QEMU 虚拟机发送控制指令。", EnUS: "Can send mutating control commands to running QEMU VMs."}

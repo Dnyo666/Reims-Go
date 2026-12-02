@@ -69,6 +69,7 @@ func (a *App) initPlugins() {
 		a.emitLog("plugin", "Could not migrate macOS guest state: "+err.Error())
 		return
 	}
+	var mgr *plugin.Manager
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{
 		DataRoot:    dataRoot,
 		HostVersion: version.Version,
@@ -80,6 +81,12 @@ func (a *App) initPlugins() {
 		},
 		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
 			return driver.NewSidecarDriver(contrib, sup)
+		},
+		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
+			a.mu.Lock()
+			current := a.pluginMgr
+			a.mu.Unlock()
+			return a.computerUseHostHandlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -228,11 +235,15 @@ func (a *App) initPlugins() {
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	mgr.Registry().Reconcile(context.Background())
+	if err := a.restoreComputerUseOwnedVMs(context.Background()); err != nil {
+		a.emitLog("plugin", "Could not restore temporary computer-use VM ownership: "+err.Error())
+	}
 	mgr.MarkBootComplete()
 	a.syncInputFilters()
 	a.syncKeymapRules()
 	a.syncClipboardPolicies()
 	a.syncLocales()
+	a.startPluginControlServer()
 }
 
 // activeDownloader returns the highest-priority active downloader plugin provider,
