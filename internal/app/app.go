@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -112,7 +113,7 @@ type App struct {
 	quitMode       string
 	vmStarts       sync.WaitGroup
 	lastVMs        []driver.VMListItem
-	lastVMsAt      time.Time     // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMsAt      time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	lastVMListErr  error
 	pollWake       chan struct{} // wakePoll: run pollVMs now instead of at its next tick
 	diskPaths      map[string]cachedDiskPath
@@ -125,6 +126,7 @@ type App struct {
 	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
 	pluginMgr      *plugin.Manager
 	pluginMarket   *plugin.MarketClient
+	controlServer  *control.Server
 	driverRouter   *driver.Router
 	lifecycleSvc   *vmlifecycle.Service
 	runtimeKinds   *rt.KindRegistry
@@ -139,6 +141,10 @@ type App struct {
 	keymapPIDs        map[string]int
 	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
+	// computerUseOwnedVMs records temporary CoW VMs created by an MCP session.
+	// Ownership is process-scoped and disappears when the desktop process exits.
+	computerUseOwnedVMs map[string]map[string]bool
+	computerUseCloneMu  sync.Mutex
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -254,6 +260,7 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	stopAllVMMonitors()
+	a.stopPluginControlServer()
 	a.mu.Lock()
 	a.inputShuttingDown = true
 	fallback := a.fallbackInputSvc
@@ -348,6 +355,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			}
 			continue
 		}
+		a.syncComputerUseOwnership(vms)
 		watchExits(ctx, vms, exitWatched, a.wakePoll)
 		type pinCandidate struct {
 			name string
@@ -452,6 +460,7 @@ func (a *App) pollVMs(ctx context.Context) {
 		}
 		for key := range removedVMs {
 			name := vmNameFromKey(key)
+			a.forgetComputerUseOwnedVM(key)
 			a.mu.Lock()
 			delete(a.transitions, key)
 			delete(a.pendingChanges, key)

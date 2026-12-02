@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -18,7 +19,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
@@ -124,7 +124,7 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 	if err != nil {
 		return err
 	}
-	n, err := qmp.TypeIntoVM(ctx, detail.Directory, text, nil)
+	n, err := console.NewManager().TypeText(ctx, detail.Directory, text, nil)
 	if err != nil {
 		return err
 	}
