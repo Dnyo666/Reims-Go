@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
@@ -25,4 +27,19 @@ func (a *App) computerUseService() (builtin.ComputerUseService, error) {
 		return nil, errors.New("virtual machine interaction service is unavailable")
 	}
 	return service, nil
+}
+
+func (a *App) computerUseInternalService() builtin.ComputerUseService {
+	service, err := a.computerUseService()
+	if err == nil {
+		return service
+	}
+	return fallbackComputerUse
+}
+
+func (a *App) withComputerUseVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {
+	if strings.TrimSpace(vmDir) == "" {
+		return operation(ctx)
+	}
+	return a.computerUseInternalService().WithVM(ctx, vmDir, operation)
 }

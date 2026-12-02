@@ -18,6 +18,7 @@ import (
 )
 
 var _ driver.CloneDriver = (*ReimsMacOSDriver)(nil)
+var _ driver.CloneResultDriver = (*ReimsMacOSDriver)(nil)
 
 func readVMMacOS(dir string) string {
 	raw, err := os.ReadFile(filepath.Join(dir, ".reims-go-macos"))
@@ -33,6 +34,18 @@ func writeVMMacOS(dir, release string) error {
 		return nil
 	}
 	return os.WriteFile(filepath.Join(dir, ".reims-go-macos"), []byte(release+"\n"), 0o644)
+}
+
+func (d *ReimsMacOSDriver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
+	cloneName = strings.TrimSpace(cloneName)
+	if err := d.CloneCoW(ctx, sourceName, cloneName, stdout, stderr); err != nil {
+		return driver.VMInfo{}, err
+	}
+	cloned, err := d.Show(ctx, cloneName)
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	return cloned, nil
 }
 
 func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {

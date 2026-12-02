@@ -93,7 +93,11 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if len(secret) == 0 || utf8.RuneCountInString(secret) > computerUseMaxTextRunes {
 		return nil, errors.New("secret must contain between 1 and 4000 characters")
 	}
-	count, err := a.injectTextIntoVMWithLogging(vm.Name, vm.Directory, secret, false, true)
+	service, err := a.computerUseService()
+	if err != nil {
+		return nil, err
+	}
+	count, err := service.TypeText(ctx, vm.Directory, secret, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -224,29 +228,22 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	cloneRef := driver.NewVMRef(vm.DriverID, cloneName)
 	a.computerUseCloneMu.Lock()
 	defer a.computerUseCloneMu.Unlock()
 	if existing, listErr := a.listVMsInternal(ctx); listErr != nil {
 		return nil, listErr
 	} else if slices.ContainsFunc(existing, func(item driver.VMListItem) bool {
-		return item.Name == cloneName && driver.CanonicalDriverID(item.DriverID) == driver.CanonicalDriverID(vm.DriverID)
+		return strings.EqualFold(item.Name, cloneName) && driver.CanonicalDriverID(item.DriverID) == driver.CanonicalDriverID(vm.DriverID)
 	}) {
 		return nil, fmt.Errorf("VM name %q is already taken", cloneName)
 	}
-	if err := a.CloneVMCoWWithDriver(vm.DriverID, vm.Name, cloneName); err != nil {
-		// CloneCoW can fail after creating an overlay or VM record. The target
-		// was absent during the preflight above, so clean up any partial target.
-		if existing, listErr := a.listVMsInternal(ctx); listErr == nil && slices.ContainsFunc(existing, func(item driver.VMListItem) bool {
-			return item.Name == cloneName && driver.CanonicalDriverID(item.DriverID) == driver.CanonicalDriverID(vm.DriverID)
-		}) {
-			if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
-				return nil, errors.Join(err, fmt.Errorf("clean up failed clone %q: %w", cloneName, cleanupErr))
-			}
-		}
+	cloned, err := a.cloneVMCoWWithDriverInfo(vm.DriverID, vm.Name, cloneName)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := a.persistComputerUseOwnership(pluginID, cloneRef.Key()); err != nil {
+	cloneRef := cloned.Ref()
+	err = persistComputerUseOwnership(cloned, pluginID, cloneRef.Key())
+	if err != nil {
 		if cleanupErr := a.DeleteVMWithDriver(vm.DriverID, cloneName, false); cleanupErr != nil {
 			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
 		}
@@ -275,7 +272,9 @@ func (a *App) handleComputerUseVMDelete(ctx context.Context, raw json.RawMessage
 	}
 	if vm.State == "running" {
 		if err := a.stopVMWithDriverCtx(ctx, vm.DriverID, vm.Name, false); err != nil {
-			return nil, err
+			if forceErr := a.stopVMWithDriverCtx(ctx, vm.DriverID, vm.Name, true); forceErr != nil {
+				return nil, errors.Join(err, fmt.Errorf("force stop temporary VM %q: %w", vm.Name, forceErr))
+			}
 		}
 	}
 	if err := a.DeleteVMWithDriver(vm.DriverID, vm.Name, false); err != nil {
@@ -500,17 +499,18 @@ func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) persistComputerUseOwnership(pluginID, vmKey string) (bool, error) {
-	vm, err := a.resolveComputerUseVMInfo(vmKey)
-	if err != nil || vm.Directory == "" {
-		// Driver inventories can lag behind a successful clone. The next VM
-		// inventory pass will retry persistence without discarding the clone.
-		return false, nil
+func persistComputerUseOwnership(vm driver.VMInfo, pluginID, vmKey string) error {
+	if vm.Directory == "" {
+		return errors.New("temporary clone directory is unavailable")
 	}
 	if err := writeComputerUseOwnership(vm.Directory, pluginID, vmKey); err != nil {
-		return false, err
+		return err
 	}
-	return true, nil
+	marker, ok := readComputerUseOwnership(vm)
+	if !ok || marker.PluginID != pluginID {
+		return errors.New("temporary VM ownership marker could not be verified")
+	}
+	return nil
 }
 
 func (a *App) syncComputerUseOwnership(vms []driver.VMListItem) {
@@ -545,6 +545,12 @@ func computerUseVMPhase(vm driver.VMInfo) string {
 	if vmInfoBool(vm, "has_installer") {
 		return "installer"
 	}
+	if driver.CanonicalDriverID(vm.DriverID) == builtin.IDDriverReimsMacOS {
+		if isRecoveryMarkerActive(vm.Directory) {
+			return "recovery"
+		}
+		return "normal"
+	}
 	if vmInfoBool(vm, "recovery_mode") {
 		return "recovery"
 	}
@@ -555,8 +561,7 @@ func computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) boo
 	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
 		return false
 	}
-	value, _ := mgr.GetSettings(pluginID, vmKey, false)["allow_ai_access"].(bool)
-	return value
+	return mgr.SavedBoolSetting(pluginID, vmKey, "allow_ai_access")
 }
 
 // resolveComputerUseVMInfo accepts the bare VM name used by the UI and the
