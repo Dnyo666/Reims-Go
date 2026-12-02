@@ -2,6 +2,6 @@
   "group": "new",
   "order": 0,
   "authors": ["bvzrays"],
-  "zh": "新增默认启用的「虚拟机交互」扩展，统一处理虚拟机截图、鼠标、键盘与文本输入；新增受权限核验的插件控制通道与官方 MCP 服务插件，支持客体 SSH 命令和 SFTP 文件传输。",
-  "en": "Add the enabled-by-default Computer Use extension for VM screenshots, pointer, keyboard, and text input, plus a permission-checked plugin channel and official MCP service with guest SSH commands and SFTP transfers."
+  "zh": "新增默认启用的「虚拟机交互」扩展，统一处理虚拟机截图、鼠标、键盘与文本输入；新增按虚拟机授权的插件控制通道和 MCP 服务，支持客体 SSH、SFTP、隔离测试运行及临时 CoW 会话。",
+  "en": "Add the enabled-by-default Computer Use extension for VM screenshots, pointer, keyboard, and text input, plus per-VM authorization, guest SSH/SFTP, isolated test runs, and temporary CoW sessions for the MCP service."
 }

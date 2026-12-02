@@ -24,24 +24,39 @@ func (a *App) computerUseHostHandlers(mgr *plugin.Manager, pluginID string) map[
 		return nil
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/vm.list":            a.authorizedComputerUseHandler(mgr, pluginID, "vm:read", "host/vm.list", a.handleComputerUseVMList),
-		"host/vm.get":             a.authorizedComputerUseHandler(mgr, pluginID, "vm:read", "host/vm.get", a.handleComputerUseVMGet),
-		"host/vm.start":           a.authorizedComputerUseHandler(mgr, pluginID, "vm:control", "host/vm.start", a.handleComputerUseVMStart),
-		"host/vm.shutdown":        a.authorizedComputerUseHandler(mgr, pluginID, "vm:control", "host/vm.shutdown", a.handleComputerUseVMShutdown),
-		"host/console.screenshot": a.authorizedComputerUseHandler(mgr, pluginID, "vm:screen", "host/console.screenshot", a.handleComputerUseScreenshot),
-		"host/console.pointer":    a.authorizedComputerUseHandler(mgr, pluginID, "qmp:write", "host/console.pointer", a.handleComputerUsePointer),
-		"host/console.key":        a.authorizedComputerUseHandler(mgr, pluginID, "qmp:write", "host/console.key", a.handleComputerUseKey),
-		"host/console.type":       a.authorizedComputerUseHandler(mgr, pluginID, "qmp:write", "host/console.type", a.handleComputerUseType),
-		"host/console.typeSecret": a.authorizedComputerUseHandler(mgr, pluginID, "qmp:write", "host/console.typeSecret", func(ctx context.Context, raw json.RawMessage) (any, error) {
-			if pluginID != "reims.agent" {
-				return nil, errors.New("secret typing is reserved for reims.agent")
-			}
-			return a.handleComputerUseTypeSecret(ctx, raw)
-		}),
+		"host/vm.list":             a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:read", "host/vm.list", a.handleComputerUseVMList),
+		"host/vm.get":              a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:read", "host/vm.get", a.handleComputerUseVMGet),
+		"host/vm.start":            a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.start", a.handleComputerUseVMStart),
+		"host/vm.shutdown":         a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.shutdown", a.handleComputerUseVMShutdown),
+		"host/vm.clone":            a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.clone", a.handleComputerUseVMClone),
+		"host/vm.delete":           a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.delete", a.handleComputerUseVMDelete),
+		"host/vm.snapshot.list":    a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
+		"host/vm.snapshot.create":  a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.snapshot.create", a.handleComputerUseVMSnapshotCreate),
+		"host/vm.snapshot.restore": a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.snapshot.restore", a.handleComputerUseVMSnapshotRestore),
+		"host/console.screenshot":  a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:screen", "host/console.screenshot", a.handleComputerUseScreenshot),
+		"host/console.pointer":     a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/console.pointer", a.handleComputerUsePointer),
+		"host/console.key":         a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/console.key", a.handleComputerUseKey),
+		"host/console.type":        a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/console.type", a.handleComputerUseType),
+		"host/console.typeSecret":  a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/console.typeSecret", a.handleComputerUseTypeSecretForPlugin),
 	}
 }
 
-func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessage) (any, error) {
+type computerUseVMHandler func(context.Context, json.RawMessage, *plugin.Manager, string) (any, error)
+
+func (a *App) authorizedComputerUseVMHandler(mgr *plugin.Manager, pluginID, permission, method string, run computerUseVMHandler) plugin.RPCRequestHandler {
+	return a.authorizedComputerUseHandler(mgr, pluginID, permission, method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return run(ctx, raw, mgr, pluginID)
+	})
+}
+
+func (a *App) handleComputerUseTypeSecretForPlugin(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	if pluginID != "reims.agent" {
+		return nil, errors.New("secret typing is reserved for reims.agent")
+	}
+	return a.handleComputerUseTypeSecret(ctx, raw, mgr, pluginID)
+}
+
+func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM      string `json:"vm"`
 		Setting string `json:"setting"`
@@ -52,13 +67,10 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if strings.TrimSpace(req.Setting) == "" {
 		return nil, errors.New("secret setting name is required")
 	}
-	vm, err := a.resolveComputerUseVM(req.VM)
+	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
 	if mgr == nil {
 		return nil, errors.New("plugin manager is unavailable")
 	}
@@ -77,7 +89,7 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	return map[string]any{"characters": count}, nil
 }
 
-func (a *App) handleComputerUseVMList(ctx context.Context, _ json.RawMessage) (any, error) {
+func (a *App) handleComputerUseVMList(ctx context.Context, _ json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	items, err := a.listVMsInternal(ctx)
 	if err != nil {
 		return nil, err
@@ -88,31 +100,35 @@ func (a *App) handleComputerUseVMList(ctx context.Context, _ json.RawMessage) (a
 		if err != nil {
 			continue
 		}
-		vms = append(vms, a.computerUseVMView(info))
+		vms = append(vms, a.computerUseVMView(info, mgr, pluginID))
 	}
 	return map[string]any{"vms": vms}, nil
 }
 
-func (a *App) handleComputerUseVMGet(_ context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseVMGet(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM string `json:"vm"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	info, err := a.resolveComputerUseVMInfo(req.VM)
+	info, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
-	return a.computerUseVMView(info), nil
+	return a.computerUseVMView(info, mgr, pluginID), nil
 }
 
-func (a *App) computerUseVMView(vm driver.VMInfo) map[string]any {
+func (a *App) computerUseVMView(vm driver.VMInfo, mgr *plugin.Manager, pluginID string) map[string]any {
+	accessEnabled := a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key())
 	view := map[string]any{
-		"vm":        vm.Ref().Key(),
-		"name":      vm.Name,
-		"driver_id": vm.DriverID,
-		"state":     vm.State,
+		"vm":         vm.Ref().Key(),
+		"name":       vm.Name,
+		"driver_id":  vm.DriverID,
+		"state":      vm.State,
+		"authorized": accessEnabled,
+		"phase":      computerUseVMPhase(vm),
+		"owned":      a.computerUseOwned(pluginID, vm.Ref().Key()),
 	}
 	if vm.CPUs > 0 {
 		view["cpus"] = vm.CPUs
@@ -123,36 +139,35 @@ func (a *App) computerUseVMView(vm driver.VMInfo) map[string]any {
 	if vm.DiskSummary != "" {
 		view["disk_summary"] = vm.DiskSummary
 	}
-	if vm.SSHPort > 0 {
+	if accessEnabled && vm.SSHPort > 0 {
 		view["ssh_port"] = vm.SSHPort
 	}
 	if len(vm.Capabilities) > 0 {
 		view["capabilities"] = append([]string(nil), vm.Capabilities...)
 	}
-	username := a.GetVMSSHUserWithDriver(vm.DriverID, vm.Name)
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-	if mgr != nil {
-		settings := mgr.GetSettings("reims.agent", vm.Ref().Key(), false)
-		if configured, ok := settings["username"].(string); ok && strings.TrimSpace(configured) != "" {
-			username = strings.TrimSpace(configured)
+	if accessEnabled {
+		username := a.GetVMSSHUserWithDriver(vm.DriverID, vm.Name)
+		if mgr != nil {
+			settings := mgr.GetSettings(pluginID, vm.Ref().Key(), false)
+			if configured, ok := settings["username"].(string); ok && strings.TrimSpace(configured) != "" {
+				username = strings.TrimSpace(configured)
+			}
 		}
-	}
-	if username != "" {
-		view["ssh_username"] = username
+		if username != "" {
+			view["ssh_username"] = username
+		}
 	}
 	return view
 }
 
-func (a *App) handleComputerUseVMStart(_ context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseVMStart(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM string `json:"vm"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVMInfo(req.VM)
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +177,54 @@ func (a *App) handleComputerUseVMStart(_ context.Context, raw json.RawMessage) (
 	return map[string]any{"ok": true}, nil
 }
 
-func (a *App) handleComputerUseVMShutdown(_ context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseVMShutdown(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	var req struct {
+		VM string `json:"vm"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.StopVMWithDriver(vm.DriverID, vm.Name, false); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (a *App) handleComputerUseVMClone(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	var req struct {
+		VM        string `json:"vm"`
+		CloneName string `json:"clone_name"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	cloneName := strings.TrimSpace(req.CloneName)
+	if cloneName == "" {
+		return nil, errors.New("clone_name is required")
+	}
+	if !strings.HasPrefix(cloneName, "__agent-") {
+		return nil, errors.New("temporary MCP clones must use the __agent- prefix")
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.CloneVMCoWWithDriver(vm.DriverID, vm.Name, cloneName); err != nil {
+		return nil, err
+	}
+	// The lifecycle service may not expose a newly-created VM until the next
+	// inventory poll. Return the canonical reference immediately so callers can
+	// start the clone without turning a successful clone into a false failure.
+	cloneRef := driver.NewVMRef(vm.DriverID, cloneName)
+	a.markComputerUseOwnedVM(pluginID, cloneRef.Key(), true)
+	return map[string]any{"vm": cloneRef.Key(), "name": cloneName, "driver_id": vm.DriverID, "state": "stopped", "owned": true}, nil
+}
+
+func (a *App) handleComputerUseVMDelete(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM string `json:"vm"`
 	}
@@ -173,10 +235,76 @@ func (a *App) handleComputerUseVMShutdown(_ context.Context, raw json.RawMessage
 	if err != nil {
 		return nil, err
 	}
-	if err := a.StopVMWithDriver(vm.DriverID, vm.Name, false); err != nil {
+	if !a.computerUseOwned(pluginID, vm.Ref().Key()) {
+		return nil, fmt.Errorf("not_authorized: VM %q is not an MCP-owned temporary clone", vm.Name)
+	}
+	if vm.State == "running" {
+		if err := a.stopVMWithDriverCtx(ctx, vm.DriverID, vm.Name, false); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.DeleteVMWithDriver(vm.DriverID, vm.Name, false); err != nil {
 		return nil, err
 	}
+	a.markComputerUseOwnedVM(pluginID, vm.Ref().Key(), false)
 	return map[string]any{"ok": true}, nil
+}
+
+func (a *App) handleComputerUseVMSnapshotList(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	var req struct {
+		VM string `json:"vm"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	snapshots, err := a.ListSnapshotsWithDriver(vm.DriverID, vm.Name)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"snapshots": snapshots}, nil
+}
+
+func (a *App) handleComputerUseVMSnapshotCreate(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	var req struct {
+		VM   string `json:"vm"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.CreateSnapshotWithDriver(vm.DriverID, vm.Name, req.Name); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "name": strings.TrimSpace(req.Name)}, nil
+}
+
+func (a *App) handleComputerUseVMSnapshotRestore(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	var req struct {
+		VM   string `json:"vm"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	if !a.computerUseOwned(pluginID, vm.Ref().Key()) {
+		return nil, errors.New("confirmation_required: restoring a user VM requires confirmation in Reims-Go")
+	}
+	if err := a.RestoreSnapshotWithDriver(vm.DriverID, vm.Name, req.Name); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "name": strings.TrimSpace(req.Name)}, nil
 }
 
 type computerUseHandler func(context.Context, json.RawMessage) (any, error)
@@ -197,12 +325,12 @@ func (a *App) authorizedComputerUseHandler(mgr *plugin.Manager, pluginID, permis
 	}
 }
 
-func (a *App) resolveComputerUseVM(ref string) (driver.VMInfo, error) {
+func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return driver.VMInfo{}, errors.New("VM reference is required")
 	}
-	vm, err := a.resolveComputerUseVMInfo(ref)
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
@@ -213,6 +341,9 @@ func (a *App) resolveComputerUseVM(ref string) (driver.VMInfo, error) {
 	if !ok || current.State != "running" || current.PID == nil || *current.PID <= 0 {
 		return driver.VMInfo{}, fmt.Errorf("VM %q is not running", vm.Name)
 	}
+	if phase := computerUseVMPhase(vm); phase != "normal" {
+		return driver.VMInfo{}, fmt.Errorf("confirmation_required: VM %q is in %s phase", vm.Name, phase)
+	}
 	if vm.Directory == "" {
 		vm.Directory = current.Dir
 	}
@@ -220,6 +351,61 @@ func (a *App) resolveComputerUseVM(ref string) (driver.VMInfo, error) {
 		return driver.VMInfo{}, fmt.Errorf("VM %q has no console directory", vm.Name)
 	}
 	return vm, nil
+}
+
+func (a *App) resolveAuthorizedComputerUseVMInfo(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
+	vm, err := a.resolveComputerUseVMInfo(ref)
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	if !a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key()) {
+		return driver.VMInfo{}, fmt.Errorf("not_authorized: MCP access is disabled for VM %q in plugin settings", vm.Name)
+	}
+	return vm, nil
+}
+
+func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
+	return computerUseVMAccessEnabled(mgr, pluginID, vmKey) || a.computerUseOwned(pluginID, vmKey)
+}
+
+func (a *App) computerUseOwned(pluginID, vmKey string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.computerUseOwnedVMs != nil && a.computerUseOwnedVMs[pluginID] != nil && a.computerUseOwnedVMs[pluginID][vmKey]
+}
+
+func (a *App) markComputerUseOwnedVM(pluginID, vmKey string, owned bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.computerUseOwnedVMs == nil {
+		a.computerUseOwnedVMs = make(map[string]map[string]bool)
+	}
+	if a.computerUseOwnedVMs[pluginID] == nil {
+		a.computerUseOwnedVMs[pluginID] = make(map[string]bool)
+	}
+	if owned {
+		a.computerUseOwnedVMs[pluginID][vmKey] = true
+	} else {
+		delete(a.computerUseOwnedVMs[pluginID], vmKey)
+	}
+}
+
+func computerUseVMPhase(vm driver.VMInfo) string {
+	if vmInfoBool(vm, "has_installer") {
+		return "installer"
+	}
+	if vmInfoBool(vm, "recovery_mode") {
+		return "recovery"
+	}
+	return "normal"
+}
+
+func computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
+	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
+		return false
+	}
+	value, _ := mgr.GetSettings(pluginID, vmKey, false)["allow_ai_access"].(bool)
+	return value
 }
 
 // resolveComputerUseVMInfo accepts the bare VM name used by the UI and the
@@ -232,14 +418,14 @@ func (a *App) resolveComputerUseVMInfo(ref string) (driver.VMInfo, error) {
 	return a.resolveVMInfo("", ref)
 }
 
-func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM string `json:"vm"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVM(req.VM)
+	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +483,7 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 	}, nil
 }
 
-func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM         string `json:"vm"`
 		Action     string `json:"action"`
@@ -313,7 +499,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage)
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVM(req.VM)
+	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +535,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage)
 	return map[string]any{"ok": true}, nil
 }
 
-func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM        string   `json:"vm"`
 		Key       string   `json:"key"`
@@ -361,7 +547,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage) (an
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, errors.New("key is required")
 	}
-	vm, err := a.resolveComputerUseVM(req.VM)
+	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +561,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage) (an
 	return map[string]any{"ok": true}, nil
 }
 
-func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM   string `json:"vm"`
 		Text string `json:"text"`
@@ -389,7 +575,7 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage) (a
 	if utf8.RuneCountInString(req.Text) > computerUseMaxTextRunes {
 		return nil, fmt.Errorf("text exceeds %d characters", computerUseMaxTextRunes)
 	}
-	vm, err := a.resolveComputerUseVM(req.VM)
+	vm, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}

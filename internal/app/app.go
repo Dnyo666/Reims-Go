@@ -141,6 +141,9 @@ type App struct {
 	keymapPIDs        map[string]int
 	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
+	// computerUseOwnedVMs records temporary CoW VMs created by an MCP session.
+	// Ownership is process-scoped and disappears when the desktop process exits.
+	computerUseOwnedVMs map[string]map[string]bool
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
