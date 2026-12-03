@@ -210,6 +210,9 @@ cleanup() {
         kill "$CLIPBOARD_PID" 2>/dev/null || true
     fi
     stop_window_reporter
+    if [ -n "${SHARE_PROBE_PID:-}" ]; then
+        kill "$SHARE_PROBE_PID" 2>/dev/null || true
+    fi
     rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" \
         ${FILE_SYNC_DONE:+"$FILE_SYNC_DONE"} ${TMP_DIR:+"$TMP_DIR/sync-download.part"} 2>/dev/null || true
 }
@@ -270,26 +273,62 @@ mount_mode="sync"
 share_mount_failed="0"
 share_probe_failures=0
 share_unresponsive_logged="0"
+SHARE_PROBE_PID=""
+SHARE_PROBE_RESULT="$TMP_DIR/share-probe"
+
+# Reading a dead WebDAV mount can block in the kernel. The probe runs in the
+# background so it delays the main loop by at most three seconds.
+probe_share_mount() {
+    if [ -z "$SHARE_PROBE_PID" ]; then
+        rm -f "$SHARE_PROBE_RESULT"
+        (
+            trap - EXIT INT TERM
+            probe_result=failed
+            ls "$SHARE_MOUNT" >/dev/null 2>&1 && probe_result=ok
+            printf '%s\n' "$probe_result" > "$SHARE_PROBE_RESULT"
+        ) &
+        SHARE_PROBE_PID=$!
+    fi
+    probe_polls=0
+    while [ ! -s "$SHARE_PROBE_RESULT" ]; do
+        [ "$probe_polls" -lt 30 ] || return 1
+        probe_polls=$((probe_polls + 1))
+        sleep 0.1
+    done
+    wait "$SHARE_PROBE_PID" 2>/dev/null || true
+    SHARE_PROBE_PID=""
+    probe_result=$(cat "$SHARE_PROBE_RESULT" 2>/dev/null || true)
+    rm -f "$SHARE_PROBE_RESULT"
+    [ "$probe_result" = ok ]
+}
+
+discard_share_probe() {
+    if [ -n "$SHARE_PROBE_PID" ]; then
+        kill "$SHARE_PROBE_PID" 2>/dev/null || true
+        SHARE_PROBE_PID=""
+    fi
+    rm -f "$SHARE_PROBE_RESULT"
+}
+
+share_host_reachable() {
+    curl -fsS -m 3 -o /dev/null -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null
+}
 
 ensure_webdav_mount() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
-    if [ -L "$SHARE_MOUNT" ]; then
-        share_probe_failures=0
-        mount_mode="sync"
-        update_desktop_link "$SHARE_SYNC"
-        return 0
-    fi
     share_route="/dav/$(urlencode "$REIMS_VM")/"
     case "$(reims_dav_mount_match "$SHARE_MOUNT" "$share_route")" in
         exact)
-            if [ -d "$SHARE_MOUNT" ] && ls "$SHARE_MOUNT" >/dev/null 2>&1; then
+            if probe_share_mount; then
                 share_mount_failed="0"
                 share_probe_failures=0
                 share_unresponsive_logged="0"
             else
                 share_probe_failures=$((share_probe_failures + 1))
             fi
-            if [ "$share_probe_failures" -lt 3 ]; then
+            # Remounting cannot help while the host is down, and a forced
+            # unmount would drop writes the mount may still deliver.
+            if [ "$share_probe_failures" -lt 3 ] || ! share_host_reachable; then
                 mount_mode="webdav"
                 update_desktop_link "$SHARE_MOUNT"
                 return 0
@@ -298,9 +337,11 @@ ensure_webdav_mount() {
                 printf 'ReimsShare: WebDAV mount is unresponsive\n' >&2
                 share_unresponsive_logged="1"
             fi
-            umount "$SHARE_MOUNT" >/dev/null 2>&1 || umount -f "$SHARE_MOUNT" >/dev/null 2>&1 || true
+            discard_share_probe
+            umount -f "$SHARE_MOUNT" >/dev/null 2>&1 || true
             ;;
         stale)
+            discard_share_probe
             share_probe_failures=0
             unmount_shared_folder "$SHARE_MOUNT" || umount -f "$SHARE_MOUNT" >/dev/null 2>&1 || true
             ;;
@@ -309,8 +350,8 @@ ensure_webdav_mount() {
             ;;
     esac
 
-    if is_drive_mounted "$SHARE_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1 ||
-       ! mkdir -p "$SHARE_MOUNT" 2>/dev/null || ! share_entries=$(ls -A "$SHARE_MOUNT" 2>/dev/null) || [ -n "$share_entries" ]; then
+    if [ -L "$SHARE_MOUNT" ] || is_drive_mounted "$SHARE_MOUNT" ||
+       ! command -v mount_webdav >/dev/null 2>&1 || ! mkdir -p "$SHARE_MOUNT" 2>/dev/null; then
         mount_mode="sync"
         update_desktop_link "$SHARE_SYNC"
         return 0

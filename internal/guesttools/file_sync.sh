@@ -81,8 +81,9 @@ sync_files() {
                         if (remoteTime[p] + 0 > localTime[p] + 2) op = "download"
                         else if (localTime[p] + 0 > remoteTime[p] + 2 && localSize[p] <= 268435456) op = "upload"
                         else if (localSize[p] != remoteSize[p]) {
-                            if (remoteTime[p] + 0 >= localTime[p] + 0) op = "download"
-                            else if (localSize[p] <= 268435456) op = "upload"
+                            # Equal times do not show which copy is complete, so keep both.
+                            if (remoteTime[p] + 0 > localTime[p] + 0) op = "download"
+                            else if (localTime[p] + 0 > remoteTime[p] + 0 && localSize[p] <= 268435456) op = "upload"
                         } else if (extended != "" && localTime[p] == remoteTime[p] && localSize[p] == remoteSize[p] &&
                                  (local[p] != previousLocal[p] || remote[p] != previousRemote[p])) op = "verify"
                     }
@@ -219,7 +220,10 @@ sync_apply_file() {
             fi
             if sync_request -fsS --connect-timeout 10 --speed-time 30 --speed-limit 1024 "$@" -X PUT --data-binary "@$sync_target" -D "$sync_headers" -o /dev/null \
                 "$sync_url&mtime=$sync_guest_time" 2>/dev/null &&
-               [ -n "$sync_scope" ] && [ "$(sync_guest_revision "$sync_target")" = "$sync_guest_rev" ]; then
+               [ -n "$sync_scope" ] && sync_uploaded_rev=$(sync_guest_revision "$sync_target") &&
+               [ -n "$sync_uploaded_rev" ] && [ "$sync_uploaded_rev" != - ]; then
+                # A file written during the upload differs from this revision,
+                # so the next round uploads the finished copy.
                 sync_record "$sync_guest_rev" "$(sync_header ETag)" "$(sync_header X-Reims-File-SHA256)"
             fi
             ;;

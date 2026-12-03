@@ -1,7 +1,7 @@
 {
   "group": "fixes",
   "order": 0,
-  "authors": ["reiasu2"],
-  "zh": "修复默认共享文件夹 WebDAV 认证挂载与失效重连、兜底同步同名覆盖与单文件异常中止、大目录兜底同步阻塞心跳与修饰键映射，以及便携目录移动后的共享路径漂移（需在虚拟机内重新安装 Guest Tools 升级至 `v13`）。",
-  "en": "Fix default shared-folder WebDAV credential mounting and stale-mount recovery, fallback sync same-name overwrites and single-file stat aborts, large-directory fallback sync blocking status heartbeats and modifier key remapping, and shared-folder path drift after moving a portable directory (reinstall Guest Tools in macOS to upgrade to `v13`)."
+  "authors": ["reiasu2", "Nwflower"],
+  "zh": "修复放入默认共享文件夹的文件在虚拟机中不显示或同步过慢的问题，移动便携目录后共享文件夹也会使用新位置。升级后需在虚拟机内重新安装 Guest Tools。",
+  "en": "Fix files added to the default shared folder not appearing or syncing slowly in the VM, and use the new location after moving a portable directory. Reinstall Guest Tools in the VM after upgrading."
 }

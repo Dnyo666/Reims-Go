@@ -13,6 +13,7 @@ printf old >"$SHARE_SYNC/unchanged-drift"
 printf old >"$SHARE_SYNC/unreadable"
 printf old >"$SHARE_SYNC/size-download"
 printf new >"$SHARE_SYNC/size-upload"
+printf new >"$SHARE_SYNC/size-tie"
 printf old >"$SHARE_SYNC/verify"
 printf 'old\t"old"\tdigest\t%s\n' older same-second guest-change guest-older guest-oversize unchanged-drift unreadable >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '%s\n' \
@@ -23,7 +24,8 @@ printf '%s\n' \
     '100 3 "old" guest-oversize' \
     '50 3 "old" unchanged-drift' \
     '100 3 "old" unreadable' \
-    '100 4 "new" size-download' \
+    '101 4 "new" size-download' \
+    '100 4 "new" size-tie' \
     '99 4 "old" size-upload' \
     '100 3 "old" verify' \
     '100 3 "new" new-file' | tr ' ' '\t' >listing
@@ -32,6 +34,7 @@ for path in older same-second new-file; do
     expect "$(cat "$SHARE_SYNC/$path")" new
 done
 expect "$(cat "$SHARE_SYNC/size-download")" long
+expect "$(cat "$SHARE_SYNC/size-tie")" new
 expect "$(cat "$SHARE_SYNC/guest-oversize")" big
 expect "$(cat "$SHARE_SYNC/unchanged-drift")" old
 expect "$(cat "$SHARE_SYNC/unreadable")" old
@@ -43,6 +46,25 @@ expect "$(sort calls)" "$(printf '%s\n' \
     'GET new-file' 'GET older' 'GET same-second' 'GET size-download' \
     'HEAD verify' 'PUT guest-change' 'PUT guest-older' 'PUT size-upload')"
 expect "$(awk -F '\t' '$4 == "unreadable" { print $1, $2, $3 }' "$APP_DIR/file-sync-abcd-root.tsv")" 'old "old" digest'
+`, map[string]string{"stat": fileSyncStat})
+	if out != "" {
+		t.Fatalf("unexpected sync output: %s", out)
+	}
+}
+
+// A file still being written when its upload starts leaves a truncated host copy
+// with the same timestamp. The next round must upload the finished file.
+func TestGuestAgentFallbackSyncFinishesChangedUpload(t *testing.T) {
+	out := runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+printf part >"$SHARE_SYNC/growing"
+printf 'old\t"old"\tdigest\tgrowing\n' >"$APP_DIR/file-sync-abcd-root.tsv"
+printf '100\t3\t"old"\tgrowing\n' >listing
+sync_files
+expect "$(cat "$SHARE_SYNC/growing")" complete
+printf '100\t4\t"new"\tgrowing\n' >listing
+sync_files
+expect "$(cat "$SHARE_SYNC/growing")" complete
+expect "$(cat calls)" "$(printf 'PUT growing\nPUT growing')"
 `, map[string]string{"stat": fileSyncStat})
 	if out != "" {
 		t.Fatalf("unexpected sync output: %s", out)
@@ -125,6 +147,13 @@ curl() {
             ;;
         PUT:guest-change:\"old\"|PUT:guest-older:\"old\"|PUT:size-upload:\"old\")
             [ "$(cat "$data")" = new ] || exit 1
+            ;;
+        PUT:growing:\"old\")
+            [ "$(cat "$data")" = part ] || exit 1
+            printf complete >"$data"
+            ;;
+        PUT:growing:\"new\")
+            [ "$(cat "$data")" = complete ] || exit 1
             ;;
         HEAD:verify:\"old\") ;;
         *) exit 1 ;;

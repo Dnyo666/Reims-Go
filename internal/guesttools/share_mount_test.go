@@ -91,11 +91,11 @@ expect "$(cat calls)" ""
 `, ""},
 		{"nonempty_directory", `
 mkdir "$SHARE_MOUNT"
-printf 'keep' >"$SHARE_MOUNT/.local"
+printf 'keep' >"$SHARE_MOUNT/.DS_Store"
 ensure_webdav_mount
-check_mode sync
-expect "$(cat "$SHARE_MOUNT/.local")" keep
-expect "$(cat calls)" ""
+check_mode webdav
+expect "$(cat "$SHARE_MOUNT/.DS_Store")" keep
+expect "$(cat calls)" mount
 `, ""},
 		{"single_failed_probe", `
 seed_mount "${REIMS_HOST_URL%/}/dav/mac%20test/" webdav
@@ -116,7 +116,7 @@ check_mode webdav
 expect "$(cat calls)" ""
 ensure_webdav_mount
 check_mode webdav
-expect "$(cat calls)" "$(printf 'umount\numount -f\nmount')"
+expect "$(cat calls)" "$(printf 'umount -f\nmount')"
 `, "ReimsShare: WebDAV mount is unresponsive\n"},
 		{"successful_probe_resets_failures", `
 seed_mount "${REIMS_HOST_URL%/}/dav/mac%20test/" webdav
@@ -135,7 +135,7 @@ check_mode webdav
 expect "$(cat calls)" ""
 ensure_webdav_mount
 check_mode webdav
-expect "$(cat calls)" "$(printf 'umount\numount -f\nmount')"
+expect "$(cat calls)" "$(printf 'umount -f\nmount')"
 `, "ReimsShare: WebDAV mount is unresponsive\n"},
 		{"busy_zombie", `
 seed_mount "${REIMS_HOST_URL%/}/dav/mac%20test/" webdav
@@ -149,7 +149,35 @@ ensure_webdav_mount
 check_mode sync
 ensure_webdav_mount
 check_mode sync
-expect "$(cat calls)" "$(printf 'umount\numount -f\numount\numount -f')"
+expect "$(cat calls)" "$(printf 'umount -f\numount -f')"
+`, "ReimsShare: WebDAV mount is unresponsive\n"},
+		{"hung_probe", `
+seed_mount "${REIMS_HOST_URL%/}/dav/mac%20test/" webdav
+hung=1
+start=$(date +%s)
+share_probe_failures=1
+ensure_webdav_mount
+check_mode webdav
+expect "$(cat calls)" ""
+test -n "$SHARE_PROBE_PID"
+ensure_webdav_mount
+test "$(($(date +%s) - start))" -lt 15
+check_mode webdav
+expect "$(cat calls)" "$(printf 'umount -f\nmount')"
+expect "$(cat probes)" probe
+expect "$SHARE_PROBE_PID" ""
+`, "ReimsShare: WebDAV mount is unresponsive\n"},
+		{"host_down_keeps_mount", `
+seed_mount "${REIMS_HOST_URL%/}/dav/mac%20test/" webdav
+unresponsive=1
+host_down=1
+for attempt in 1 2 3 4; do ensure_webdav_mount; done
+check_mode webdav
+expect "$(cat calls)" ""
+host_down=0
+ensure_webdav_mount
+check_mode webdav
+expect "$(cat calls)" "$(printf 'umount -f\nmount')"
 `, "ReimsShare: WebDAV mount is unresponsive\n"},
 		{"old_port", `
 seed_mount "http://10.0.2.2:19846/dav/mac%20test/" webdav
@@ -202,6 +230,9 @@ DESKTOP_LINK="$HOME/Desktop/ReimsShare"
 export SHARE_MOUNT
 mkdir "$SHARE_SYNC"
 unresponsive=0
+hung=0
+host_down=0
+curl() { [ "$host_down" = 0 ]; }
 umount() {
     if [ "$1" = -f ]; then
         printf 'umount -f\n' >>calls
@@ -216,6 +247,10 @@ umount() {
     unresponsive=0
 }
 ls() {
+    if [ "$hung" = 1 ] && [ "$1" = "$SHARE_MOUNT" ]; then
+        printf 'probe\n' >>probes
+        while :; do command sleep 0.2; done
+    fi
     if [ "$unresponsive" = 1 ] && [ "$1" = "$SHARE_MOUNT" ]; then return 1; fi
     command ls "$@"
 }
