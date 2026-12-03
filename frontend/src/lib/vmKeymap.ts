@@ -8,9 +8,23 @@ type KeymapAPI = {
 
 export type KeymapState = { keymap: VMKeymapStatus | null; error: string; busy: boolean }
 
-export function keymapPresetUpdate(current: VMKeymapStatus, preset: VMKeymapPreset): VMKeymapUpdate | undefined {
+type KeymapRequest = Required<VMKeymapUpdate>
+
+export function keymapUpdate(current: VMKeymapStatus, changes: Partial<KeymapRequest>): KeymapRequest {
+  const preset = changes.preset ?? current.preset
+  const bindings = preset === current.preset || (preset === 'custom' && current.preset !== 'off')
+    ? current.bindings
+    : {}
+  return {
+    preset,
+    bindings: changes.bindings ? { ...bindings, ...changes.bindings } : bindings,
+    capture_host_shortcuts: changes.capture_host_shortcuts ?? current.capture_host_shortcuts,
+  }
+}
+
+export function keymapPresetUpdate(current: VMKeymapStatus, preset: VMKeymapPreset): KeymapRequest | undefined {
   if (preset === current.preset) return undefined
-  return { preset, bindings: preset === 'custom' && current.preset !== 'off' ? current.bindings : {} }
+  return keymapUpdate(current, { preset })
 }
 
 export function createKeymapRequests(api: KeymapAPI, activeVM: () => string, update: (patch: Partial<KeymapState>) => void) {

@@ -14,14 +14,18 @@ const (
 	flagSafeMode    = "--safe-mode"
 	flagStartVM     = "--start-vm="
 	flagStartDriver = "--start-driver="
+	flagResumeVM    = "--resume-vm="
 	flagStartResult = "--start-result="
 	flagCloseVM     = "--close-vm="
 	flagWaitPID     = "--wait-pid="
+	flagDataRoot    = "--data-root="
 )
 
 // WindowArgs is what the desktop window was asked to do at launch, or by a
 // later `reims-go` run handing work to it.
 type WindowArgs struct {
+	// DataRoot selects the data folder for a background desktop launch.
+	DataRoot string
 	// Background keeps the window hidden; Reims-Go lives in the tray.
 	Background bool
 	// SafeMode skips all third-party plugins and reverts to the built-in theme (§9).
@@ -29,6 +33,8 @@ type WindowArgs struct {
 	// StartVM is a VM to start as the GUI's StartVM would (Guest Tools and
 	// the Win10 cold-reboot watcher included).
 	StartVM string
+	// ResumeVM 只执行恢复，不把未挂起的虚拟机当作普通启动。
+	ResumeVM string
 	// StartDriver identifies the VM's owning driver when names are ambiguous.
 	StartDriver string
 	// StartResult is a file the window writes a StartResult to once StartVM
@@ -48,12 +54,22 @@ type WindowArgs struct {
 func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 	for _, a := range args {
 		switch {
+		case strings.HasPrefix(a, flagDataRoot):
+			w.DataRoot = strings.TrimPrefix(a, flagDataRoot)
+			if w.DataRoot == "" {
+				return WindowArgs{}, false
+			}
 		case a == flagBackground:
 			w.Background = true
 		case a == flagSafeMode:
 			w.SafeMode = true
 		case strings.HasPrefix(a, flagStartVM):
 			w.StartVM = strings.TrimPrefix(a, flagStartVM)
+		case strings.HasPrefix(a, flagResumeVM):
+			w.ResumeVM = strings.TrimPrefix(a, flagResumeVM)
+			if w.ResumeVM == "" {
+				return WindowArgs{}, false
+			}
 		case strings.HasPrefix(a, flagStartDriver):
 			w.StartDriver = strings.TrimPrefix(a, flagStartDriver)
 		case strings.HasPrefix(a, flagStartResult):
@@ -73,12 +89,15 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 			return WindowArgs{}, false
 		}
 	}
-	return w, true
+	return w, w.StartVM == "" || w.ResumeVM == ""
 }
 
 // Args is the inverse of ParseWindowArgs.
 func (w WindowArgs) Args() []string {
 	var out []string
+	if w.DataRoot != "" {
+		out = append(out, flagDataRoot+w.DataRoot)
+	}
 	if w.Background {
 		out = append(out, flagBackground)
 	}
@@ -87,6 +106,9 @@ func (w WindowArgs) Args() []string {
 	}
 	if w.StartVM != "" {
 		out = append(out, flagStartVM+w.StartVM)
+	}
+	if w.ResumeVM != "" {
+		out = append(out, flagResumeVM+w.ResumeVM)
 	}
 	if w.StartDriver != "" {
 		out = append(out, flagStartDriver+w.StartDriver)

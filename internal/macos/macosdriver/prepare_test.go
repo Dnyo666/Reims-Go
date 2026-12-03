@@ -31,6 +31,11 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 	rep := host.Report{NeedsColdRebootWorkaround: true}
 	root := cfg.DataRoot
 	tools := reims.MergeGuestToolsArgs("-cpu host", "tools.img")
+	management, err := reims.GuestToolsNetworkUnixArgs(root, "out.sock", "in.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools += " " + reims.JoinShellArgs(management)
 	attached := qmp.MergeWin10RebootUnixArgs(tools, qmp.RebootSocketPath(root, cfg.TempDir(), "mac"))
 	d := &ReimsMacOSDriver{opts: Options{OwnerID: owner}}
 	intent := plugin.StartIntent{PluginID: owner}
@@ -44,7 +49,8 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 		active := map[string]bool{owner: true, builtin.IDGuestTools: enabled}
 		base := startBaseArgs(attached, false, active)
 		out := plugin.ReconcileStartIntentsForDriver(base, &plugin.ArgLedger{}, active, owner, []plugin.StartIntent{intent})
-		if strings.Contains(out.ExtraArgs, "-no-reboot") || !strings.Contains(out.ExtraArgs, "-cpu host") ||
+		if strings.Contains(out.ExtraArgs, "-no-reboot") || strings.Contains(out.ExtraArgs, "reimstools-net") ||
+			!strings.Contains(out.ExtraArgs, "-cpu host") ||
 			reims.HasGuestToolsArgs(out.ExtraArgs) != enabled {
 			t.Fatalf("Guest Tools enabled=%v: unexpected launch args %q", enabled, out.ExtraArgs)
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -50,7 +51,7 @@ func (a *App) registerGuestToolsConfig(srv *guesttools.Server, vmDir string, cfg
 	return nil
 }
 
-func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir, name string, epoch uint64) (guesttools.VMConfig, error) {
+func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir, name string, epoch uint64, networkMode ...string) (guesttools.VMConfig, error) {
 	unlock := a.lockGuestToolsVM(name)
 	defer unlock()
 	if a.vmDeleteEpoch(name) != epoch {
@@ -60,17 +61,55 @@ func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir,
 		return guesttools.VMConfig{}, err
 	}
 	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, name, a.vmSharedDir(name), port)
+	if err == nil && len(networkMode) > 0 {
+		if networkMode[0] == "bridge" && a.npcapPluginEnabled() {
+			previousOut, previousIn := cfg.ManagementOutPort, cfg.ManagementInPort
+			previousOutSock, previousInSock := cfg.ManagementOutSock, cfg.ManagementInSock
+			if !reims.HasSuspendState(vmDir) {
+				cfg.ManagementOutSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-out.sock")
+				cfg.ManagementInSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-in.sock")
+				cfg.ManagementOutPort = 0
+				cfg.ManagementInPort = 0
+			}
+			cfg.VMDir = vmDir
+			cfg.QEMUPath = a.activeQemuPath()
+			cfg, err = srv.EnsureManagementNetwork(cfg)
+			if err == nil && (previousOut != cfg.ManagementOutPort || previousIn != cfg.ManagementInPort || previousOutSock != cfg.ManagementOutSock || previousInSock != cfg.ManagementInSock) {
+				err = guesttools.SaveVMConfig(vmDir, cfg)
+			}
+		} else {
+			srv.StopManagementNetwork(name)
+		}
+	}
 	if err == nil {
 		err = a.registerGuestToolsConfig(srv, vmDir, cfg)
 	}
 	return cfg, err
 }
 
+// 启动钩子仍通过宿主回调登记，管理通道配置与上游共享配置使用同一把锁。
+func (a *App) loadAndRegisterNetworkGuestTools(srv *guesttools.Server, port int, vmDir, name string, epoch uint64) (guesttools.VMConfig, error) {
+	c, err := a.client()
+	if err != nil {
+		return guesttools.VMConfig{}, err
+	}
+	d, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return guesttools.VMConfig{}, err
+	}
+	if !strings.EqualFold(filepath.Clean(d.Directory), filepath.Clean(vmDir)) {
+		return guesttools.VMConfig{}, os.ErrNotExist
+	}
+	return a.loadAndRegisterGuestTools(srv, port, vmDir, name, epoch, d.NetworkMode)
+}
+
 func (a *App) vmSharedDir(name string) string {
 	a.mu.Lock()
-	dir := filepath.Join(a.cfg.SharedDir(), name)
-	a.mu.Unlock()
-	return dir
+	defer a.mu.Unlock()
+	if a.cfg == nil {
+		return ""
+	}
+	return filepath.Join(a.cfg.SharedDir(), name)
 }
 
 func (a *App) guestToolsImagePath(name string) string {
@@ -108,6 +147,9 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		} else {
 			srv = guesttools.NewServer(nil)
 		}
+		srv.SetHostDropHandler(a.handleHostDrop)
+		srv.SetDropAckHandler(a.handleHostDropAck)
+		srv.SetDropPasteHandler(a.handleHostDropPaste)
 		srv.SetHostTextHandler(func(vmKey, vmName, text string) {
 			a.mu.Lock()
 			mgr := a.pluginMgr
@@ -122,6 +164,7 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		srv.SetStatusChangeHandler(func(string) { a.syncKeymapRules() })
 		created = true
 	}
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 
 	port, err = srv.Start(guesttools.DefaultPort)
@@ -129,6 +172,18 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		return nil, 0, created, err
 	}
 	return srv, port, created, nil
+}
+
+// syncClipboardStagingLocked rebinds the current bridge as the data root changes.
+func (a *App) syncClipboardStagingLocked() {
+	if a.guestTools == nil {
+		return
+	}
+	dir := ""
+	if a.cfg != nil && a.cfg.DataRoot != "" && !a.needsSetup && !a.root.ReadOnly {
+		dir = filepath.Join(a.cfg.TempDir(), "clip-files")
+	}
+	a.guestTools.SetClipStagingDir(dir)
 }
 
 // ensureGuestToolsBridge returns the bridge for features built on Guest Tools.
@@ -182,6 +237,28 @@ func (a *App) inputBridgeEnv(name, vmDir string, epoch uint64) []string {
 	}
 }
 
+func (a *App) dropBridgeEnv(name, vmDir string, epoch uint64) []string {
+	if vmDir == "" {
+		return nil
+	}
+	srv, port, err := a.ensureGuestToolsBridge()
+	if err != nil || port <= 0 {
+		return nil
+	}
+	cfg, err := a.loadAndRegisterGuestTools(srv, port, vmDir, name, epoch)
+	if err != nil || cfg.Token == "" {
+		return nil
+	}
+	token := srv.HostDropToken(cfg.DriverID, name)
+	if token == "" {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("REIMS_GO_DROP_URL=http://127.0.0.1:%d/v1/host-drop", port),
+		"REIMS_GO_DROP_TOKEN=" + token,
+	}
+}
+
 func (a *App) registerExistingGuestTools(ctx context.Context) {
 	srv, port, err := a.ensureGuestToolsBridge()
 	if err != nil {
@@ -209,11 +286,15 @@ func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server,
 		if err != nil || det.Directory == "" {
 			continue
 		}
-		a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch)
+		mode := ""
+		if vm.State == "running" {
+			mode = det.NetworkMode
+		}
+		a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch, mode)
 	}
 }
 
-func (a *App) registerSavedGuestToolsConfig(srv *guesttools.Server, port int, name, vmDir string, epoch uint64) {
+func (a *App) registerSavedGuestToolsConfig(srv *guesttools.Server, port int, name, vmDir string, epoch uint64, networkMode ...string) {
 	unlock := a.lockGuestToolsVM(name)
 	defer unlock()
 	if a.vmDeleteEpoch(name) != epoch {
@@ -232,10 +313,23 @@ func (a *App) registerSavedGuestToolsConfig(srv *guesttools.Server, port int, na
 		return
 	}
 	cfg.VMName = name
-	if cfg.SharedDir == "" {
-		cfg.SharedDir = a.vmSharedDir(name)
+	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
+	if len(networkMode) > 0 && networkMode[0] == "bridge" && hasMgmt && a.npcapPluginEnabled() {
+		cfg.VMDir = vmDir
+		cfg.QEMUPath = a.activeQemuPath()
+		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
+			a.emitLog(name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+			return
+		}
+	} else if len(networkMode) > 0 {
+		srv.StopManagementNetwork(name)
 	}
-	if cfg.Port != port {
+	sharedDir := a.vmSharedDir(name)
+	sharedDirChanged := sharedDir != "" && cfg.SharedDir != sharedDir
+	if sharedDirChanged {
+		cfg.SharedDir = sharedDir
+	}
+	if sharedDirChanged || cfg.Port != port {
 		cfg.Port = port
 		if err := guesttools.SaveVMConfig(vmDir, cfg); err != nil {
 			a.emitLog(name, "Warning: could not save Guest Tools config: "+err.Error())
@@ -253,10 +347,14 @@ func (a *App) populateGuestToolsDetail(d *reims.VMDetail, epoch uint64) {
 	}
 	d.GuestToolsAttached = reims.HasGuestToolsArgs(d.ExtraArgs)
 	d.GuestToolsDisabled = !a.guestToolsEnabled()
-	d.SharedDir = a.vmSharedDir(d.Name)
+	sharedDir := a.vmSharedDir(d.Name)
+	d.SharedDir = sharedDir
 	unlock := a.lockGuestToolsVM(d.Name)
 	defer unlock()
 	if a.vmDeleteEpoch(d.Name) != epoch {
+		return
+	}
+	if err := requireGuestToolsVM(d.Directory); err != nil {
 		return
 	}
 	cfg, ok, err := guesttools.ReadVMConfigStrict(d.Directory)
@@ -268,8 +366,11 @@ func (a *App) populateGuestToolsDetail(d *reims.VMDetail, epoch uint64) {
 		cfg.VMName = d.Name
 		d.GuestToolsConfigured = true
 		d.GuestToolsPreventSleep = cfg.PreventSleep
-		if cfg.SharedDir != "" {
-			d.SharedDir = cfg.SharedDir
+		if sharedDir != "" && cfg.SharedDir != sharedDir {
+			cfg.SharedDir = sharedDir
+			if err := guesttools.SaveVMConfig(d.Directory, cfg); err != nil {
+				a.emitLog(d.Name, "Warning: could not save Guest Tools config: "+err.Error())
+			}
 		}
 		if srv, _, err := a.ensureGuestToolsBridge(); err == nil {
 			if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
@@ -307,20 +408,30 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail, 
 		a.emitVMLog(name, "Warning: could not start Guest Tools bridge: "+err.Error())
 		return
 	}
-	cfg, err := a.loadAndRegisterGuestTools(srv, port, cur.Directory, name, epoch)
+	cfg, err := a.loadAndRegisterGuestTools(srv, port, cur.Directory, name, epoch, cur.NetworkMode)
 	if err != nil {
 		a.emitVMLog(name, "Warning: could not load Guest Tools config: "+err.Error())
 		return
 	}
-	if !attached {
-		return
+	merged := reims.StripGuestToolsNetworkArgs(cur.ExtraArgs)
+	if cur.NetworkMode == "bridge" && a.npcapPluginEnabled() {
+		tokens, argsErr := reims.GuestToolsNetworkUnixArgs(cur.Directory, cfg.ManagementOutSock, cfg.ManagementInSock)
+		if argsErr != nil {
+			a.emitLog(name, networkmsg.Localize(argsErr, a.locale()).Error())
+			return
+		}
+		merged = strings.TrimSpace(merged + " " + strings.Join(tokens, " "))
+	} else {
+		srv.StopManagementNetwork(name)
 	}
-	imgPath := a.guestToolsImagePath(name)
-	if err := guesttools.BuildToolsDiskImage(imgPath, cfg); err != nil {
-		a.emitVMLog(name, "Warning: could not refresh REIMSTOOLS disk: "+err.Error())
-		return
+	if attached {
+		imgPath := a.guestToolsImagePath(name)
+		if err := guesttools.BuildToolsDiskImage(imgPath, cfg); err != nil {
+			a.emitLog(name, "Warning: could not refresh REIMSTOOLS disk: "+err.Error())
+			return
+		}
+		merged = reims.MergeGuestToolsArgs(merged, imgPath)
 	}
-	merged := reims.MergeGuestToolsArgs(cur.ExtraArgs, imgPath)
 	if merged != cur.ExtraArgs {
 		if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err == nil {
 			cur.ExtraArgs = merged

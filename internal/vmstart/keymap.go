@@ -22,8 +22,9 @@ const (
 )
 
 type VMKeymapConfig struct {
-	Preset   KeymapPreset                   `json:"preset"`
-	Bindings map[HostModifier]GuestModifier `json:"bindings,omitempty"`
+	Preset               KeymapPreset                   `json:"preset"`
+	Bindings             map[HostModifier]GuestModifier `json:"bindings,omitempty"`
+	CaptureHostShortcuts bool                           `json:"capture_host_shortcuts,omitempty"`
 }
 
 func DefaultVMKeymapConfig() VMKeymapConfig { return VMKeymapConfig{Preset: KeymapOff} }
@@ -81,6 +82,21 @@ func ResolveKeymapBindings(cfg VMKeymapConfig) map[HostModifier]GuestModifier {
 	return bindings
 }
 
+func EffectiveKeymapBindings(cfg VMKeymapConfig) map[HostModifier]GuestModifier {
+	bindings := ResolveKeymapBindings(cfg)
+	if !cfg.CaptureHostShortcuts {
+		return bindings
+	}
+	for host, guest := range map[HostModifier]GuestModifier{
+		"lwin": "lcmd", "rwin": "rcmd", "lalt": "lopt", "ralt": "ropt",
+	} {
+		if _, bound := bindings[host]; !bound {
+			bindings[host] = guest
+		}
+	}
+	return bindings
+}
+
 func NeedsGuestCarrier(bindings map[HostModifier]GuestModifier) bool {
 	for _, v := range bindings {
 		switch v {
@@ -127,7 +143,7 @@ func SaveVMKeymap(vmDir string, cfg VMKeymapConfig) (VMKeymapConfig, error) {
 		seen[k] = true
 	}
 	dst := filepath.Join(vmDir, keymapConfigFile)
-	if cfg.Preset == KeymapOff {
+	if cfg.Preset == KeymapOff && !cfg.CaptureHostShortcuts {
 		err := os.Remove(dst)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return VMKeymapConfig{}, err

@@ -2,12 +2,12 @@ import {
   AlertTriangle, CheckCircle2, FolderOpen, PackagePlus, Palette,
   RefreshCw, Settings2, Shield, ShieldAlert, Sparkles, Terminal, Trash2,
 } from 'lucide-react'
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import {
-  ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport,
+  ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport, ViewContribution,
 } from '../types'
 import { Button, IconButton, Tip } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
@@ -15,7 +15,7 @@ import { PopupSelect, Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 import { PluginMarket } from './PluginMarket'
 import { PluginPanelFrame } from './PluginPanelFrame'
-import { PluginAppIcon, PluginSearchInput, PluginTrustBadge, RiskList } from './PluginParts'
+import { PluginAppIcon, PluginApprovalBody, PluginSearchInput, PluginTrustBadge } from './PluginParts'
 import { SchemaForm, locText } from './SchemaForm'
 
 // Search only earns its space once the list is long enough to scan.
@@ -32,19 +32,23 @@ interface Props {
   onThemeChanged?: () => void
   /** Switches the app language (used after enabling a language pack). */
   onLocaleSwitch?: (l: Locale) => void
+  onOpenView?: (view: ViewContribution, vm?: string) => void
+  onNavigate?: (target: { page?: string; vm?: string }) => void
 }
 
-// The plugin settings dialog shows app-scope fields only; per-VM fields live in
-// each VM's settings. Same scope rule as SchemaForm.
+// VM-only settings are edited in each VM's settings.
 function hasAppSettings(p: PluginInfo): boolean {
   const schema = p.settings
   if (!schema) return false
-  return Object.values(schema.properties ?? {}).some((prop) => (prop['x-scope'] || schema['x-scope'] || 'app') === 'app')
+  return Object.values(schema.properties ?? {}).some((prop) => {
+    const scope = prop['x-scope'] || schema['x-scope'] || 'app'
+    return scope === 'app' || scope === 'both'
+  })
 }
 
 /** Top-level Plugins & Themes management page. */
 export const PluginsPage: React.FC<Props> = ({
-  locale, appearance, safeMode, onRefresh, onError, onThemeChanged, onLocaleSwitch,
+  locale, appearance, safeMode, onRefresh, onError, onThemeChanged, onLocaleSwitch, onOpenView, onNavigate,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [activeTab, setActiveTab] = useState<'installed' | 'market'>('installed')
@@ -57,8 +61,10 @@ export const PluginsPage: React.FC<Props> = ({
   const [approveTarget, setApproveTarget] = useState<PluginInfo | null>(null)
   const [approveReport, setApproveReport] = useState<ScanReport | null>(null)
   const [approveChecked, setApproveChecked] = useState(false)
+  const approveTargetIDRef = useRef('')
   const [settingsTarget, setSettingsTarget] = useState<PluginInfo | null>(null)
   const [settingsValues, setSettingsValues] = useState<Record<string, unknown>>({})
+  const settingsSaveQueuesRef = useRef(new Map<string, Promise<void>>())
   const [logTarget, setLogTarget] = useState<{ id: string; text: string } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<PluginInfo | null>(null)
   const [disableTarget, setDisableTarget] = useState<PluginInfo | null>(null)
@@ -93,8 +99,10 @@ export const PluginsPage: React.FC<Props> = ({
       setPlugins(list ?? [])
       setContribs(ui)
       setActiveTheme(th)
+      return { ui, th }
     } catch (e) {
       onError(tr('pluginFailLoad'), e)
+      return null
     } finally {
       setLoading(false)
     }
@@ -116,13 +124,34 @@ export const PluginsPage: React.FC<Props> = ({
     if (tags.length > 0 && !tags.includes(locale)) onLocaleSwitch?.(tags[0])
   }
 
+  // Enabling a theme plugin from the market switches to its first theme only
+  // while the user is still on the built-in default theme.
+  const adoptPluginTheme = async (
+    p: PluginInfo,
+    ui: PluginUIContributions | null | undefined,
+    currentTheme: ActiveThemePayload | null | undefined,
+  ) => {
+    if (safeMode) return
+    const curID = currentTheme?.theme_id ?? ''
+    if (curID && curID !== 'builtin.theme.default') return
+    const matched = (ui?.themes ?? []).find((th) => th.pluginId === p.id)
+    if (!matched) return
+    try {
+      await api.SetActiveTheme(matched.id, '')
+      setActiveTheme(await api.GetActiveTheme())
+    } catch (e) {
+      onError(tr('pluginFailSwitchTheme'), e)
+    }
+  }
+
   const onMarketChanged = async ({ enabled }: { enabled?: PluginInfo }) => {
-    await reload()
-    onRefresh()
+    const latest = await reload()
     if (enabled) {
-      onThemeChanged?.()
+      await adoptPluginTheme(enabled, latest?.ui, latest?.th)
       adoptPluginLocale(enabled)
     }
+    onRefresh()
+    onThemeChanged?.()
   }
 
   useEffect(() => { void reload() }, [safeMode])
@@ -136,10 +165,15 @@ export const PluginsPage: React.FC<Props> = ({
       return
     }
     if (enable && p.needs_approval) {
+      approveTargetIDRef.current = p.id
       setApproveChecked(false)
       setApproveReport(null)
       setApproveTarget(p)
-      void api.ScanInstalledPlugin(p.id).then(setApproveReport).catch((e) => console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e))
+      void api.ScanInstalledPlugin(p.id)
+        .then((rep) => {
+          if (approveTargetIDRef.current === p.id) setApproveReport(rep)
+        })
+        .catch((e) => console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e))
       return
     }
     setBusyID(p.id)
@@ -157,11 +191,16 @@ export const PluginsPage: React.FC<Props> = ({
     }
   }
 
+  const closeApprove = () => {
+    approveTargetIDRef.current = ''
+    setApproveTarget(null)
+    setApproveReport(null)
+  }
+
   const confirmApprove = async () => {
     if (!approveTarget || !approveChecked) return
     const target = approveTarget
-    setApproveTarget(null)
-    setApproveReport(null)
+    closeApprove()
     setBusyID(target.id)
     try {
       await api.EnablePlugin(target.id, true)
@@ -254,14 +293,24 @@ export const PluginsPage: React.FC<Props> = ({
     }
   }
 
-  const savePluginSettings = async (next: Record<string, unknown>) => {
-    setSettingsValues(next)
-    if (!settingsTarget) return
+  const savePluginSettings = async (patch: Record<string, unknown>) => {
+    setSettingsValues((current) => ({ ...current, ...patch }))
+    const target = settingsTarget
+    if (!target) return
+    const previous = settingsSaveQueuesRef.current.get(target.id) ?? Promise.resolve()
+    const save = previous.catch((error) => {
+      console.warn('[plugins] previous settings save failed:', error)
+    }).then(() => api.SetPluginSettings(target.id, '', patch))
+    settingsSaveQueuesRef.current.set(target.id, save)
     try {
-      await api.SetPluginSettings(settingsTarget.id, '', next)
+      await save
       onRefresh()
     } catch (e) {
       onError(tr('pluginFailSaveSettings'), e)
+    } finally {
+      if (settingsSaveQueuesRef.current.get(target.id) === save) {
+        settingsSaveQueuesRef.current.delete(target.id)
+      }
     }
   }
 
@@ -755,6 +804,8 @@ export const PluginsPage: React.FC<Props> = ({
               panel={panel}
               assetToken={contribs.asset_token!}
               appearance={appearance}
+              onOpenView={onOpenView}
+              onNavigate={onNavigate}
             />
           ))}
         </section>
@@ -803,46 +854,10 @@ export const PluginsPage: React.FC<Props> = ({
           title={tr('pluginApproveTitle')}
           subtitle={locText(approveTarget.name, locale, approveTarget.id)}
           closeLabel={tr('close')}
-          onClose={() => { setApproveTarget(null); setApproveReport(null) }}
+          onClose={closeApprove}
         >
           <div className="dialog-body">
-            {(approveTarget.tier === 'L3' || (approveTarget.permissions ?? []).some((p) => p.name === 'ui:script')) && (
-              <div className="notice notice-warn">
-                <span className="notice-main">
-                  <ShieldAlert size={15} className="notice-icon" aria-hidden="true" />
-                  <span>{approveReport?.native_exec_notice ? locText(approveReport.native_exec_notice, locale, tr('pluginApproveL3Warn')) : tr('pluginApproveL3Warn')}</span>
-                </span>
-              </div>
-            )}
-            <RiskList locale={locale} risks={approveTarget.risks} />
-            <div className="list">
-              <div className="row"><div className="row-main"><div className="row-title">{tr('pluginPublisherLicense')}</div><div className="row-sub">{approveTarget.publisher || '—'} · {approveTarget.license || '—'}</div></div></div>
-              {approveTarget.entry_path && (
-                <div className="row"><div className="row-main"><div className="row-title">{tr('pluginEntryPath')}</div><div className="row-sub mono selectable">{approveTarget.entry_path}</div></div></div>
-              )}
-              {approveTarget.entry_hash && (
-                <div className="row"><div className="row-main"><div className="row-title">SHA-256</div><div className="row-sub mono selectable">{approveTarget.entry_hash}</div></div></div>
-              )}
-              <div className="row"><div className="row-main"><div className="row-title">{tr('pluginRequestedPerms')}</div><div className="row-sub mono">{(approveTarget.permissions ?? []).length > 0 ? (approveTarget.permissions ?? []).map((p) => `${p.name} (${p.level})`).join(', ') : '—'}</div></div></div>
-            </div>
-            {(approveReport?.capabilities?.length ?? 0) > 0 && (
-              <div className="plugin-scan-section">
-                <div className="plugin-scan-section-title">{tr('pluginScanCapabilitiesSection')}</div>
-                <div className="list">
-                  {approveReport!.capabilities!.map((c) => (
-                    <div className="row" key={c.id}>
-                      <div className="row-main">
-                        <div className="row-title">
-                          <span className={`badge rg-p-badge${c.level === 'high' ? ' badge-warn' : ''}`}>{c.level.toUpperCase()}</span>
-                          <span>{locText(c.title, locale, c.id)}</span>
-                        </div>
-                        <div className="row-sub">{locText(c.summary, locale, '')}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <PluginApprovalBody locale={locale} plugin={approveTarget} report={approveReport} />
             <label className="choice">
               <input type="checkbox" checked={approveChecked} onChange={(e) => setApproveChecked(e.target.checked)} />
               <span>{tr('pluginApproveCheckbox')}</span>
@@ -851,7 +866,7 @@ export const PluginsPage: React.FC<Props> = ({
           <div className="dialog-foot">
             <span />
             <span className="hstack">
-              <Button variant="ghost" onClick={() => { setApproveTarget(null); setApproveReport(null) }}>{tr('cancel')}</Button>
+              <Button variant="ghost" onClick={closeApprove}>{tr('cancel')}</Button>
               <Button variant="primary" disabled={!approveChecked} onClick={() => void confirmApprove()}>
                 {tr('pluginApproveConfirm')}
               </Button>
@@ -873,7 +888,7 @@ export const PluginsPage: React.FC<Props> = ({
               schema={settingsTarget.settings}
               values={settingsValues}
               scopeFilter="app"
-              onChange={(next) => void savePluginSettings(next)}
+              onChange={(_, patch) => void savePluginSettings(patch)}
             />
           </div>
           <div className="dialog-foot">

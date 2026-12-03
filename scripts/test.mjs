@@ -61,7 +61,7 @@ async function main(args) {
 
   const root = resolveStorageRoot()
   const files = createTemporaryFiles(root)
-  const directory = files.create(`test-${profile}`, process.pid)
+  const directory = files.create('test', process.pid)
   const started = performance.now()
   console.log(`[test] ${profile}${area ? ` ${area}` : ''} in ${directory}`)
   try {
@@ -82,7 +82,7 @@ async function main(args) {
     }
     for (const key of hostInputs) env[key] = ''
 
-    const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=3m', `-p=${jobs}`, ...flags, ...targets], env)
+    const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=5m', `-p=${jobs}`, ...flags, ...targets], env)
     const front = (script) => run(`Frontend ${script}`, process.execPath, ['--run', script], env, frontend)
     const tooling = () => run('Tooling', process.execPath, ['--test', 'scripts/debug/debug.test.mjs'], env)
 

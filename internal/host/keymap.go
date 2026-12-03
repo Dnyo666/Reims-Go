@@ -228,8 +228,19 @@ func (e *KeymapEngine) targetHeld(key EmittedKey) bool {
 }
 
 func (e *KeymapEngine) ReleaseAll() []EmittedKey {
+	return e.ReleaseMatching(func(uint32) bool { return true })
+}
+
+func (e *KeymapEngine) ReleaseMatching(shouldRelease func(vk uint32) bool) []EmittedKey {
 	var emit []EmittedKey
+	hasActive := false
 	for vk, key := range e.activeMapped {
+		if !shouldRelease(vk) {
+			if key.VK != 0 {
+				hasActive = true
+			}
+			continue
+		}
 		// Keep swallowing the physical key until its matching key-up.
 		e.activeMapped[vk] = EmittedKey{}
 		if key.VK != 0 && !e.targetHeld(key) {
@@ -237,7 +248,9 @@ func (e *KeymapEngine) ReleaseAll() []EmittedKey {
 			emit = append(emit, key)
 		}
 	}
-	e.heldVM = ""
+	if !hasActive {
+		e.heldVM = ""
+	}
 	return emit
 }
 

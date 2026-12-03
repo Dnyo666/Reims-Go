@@ -2,11 +2,13 @@ package macosdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -18,6 +20,7 @@ import (
 )
 
 var _ driver.CloneDriver = (*ReimsMacOSDriver)(nil)
+var _ driver.CloneResultDriver = (*ReimsMacOSDriver)(nil)
 
 func readVMMacOS(dir string) string {
 	raw, err := os.ReadFile(filepath.Join(dir, ".reims-go-macos"))
@@ -35,7 +38,28 @@ func writeVMMacOS(dir, release string) error {
 	return os.WriteFile(filepath.Join(dir, ".reims-go-macos"), []byte(release+"\n"), 0o644)
 }
 
-func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
+func (d *ReimsMacOSDriver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
+	cloneName = strings.TrimSpace(cloneName)
+	if err := d.CloneCoW(ctx, sourceName, cloneName, stdout, stderr); err != nil {
+		return driver.VMInfo{}, err
+	}
+	cloned, err := d.Show(ctx, cloneName)
+	if err != nil {
+		return driver.VMInfo{}, d.cleanupFailedClone(ctx, cloneName, err, stdout, stderr)
+	}
+	return cloned, nil
+}
+
+func (d *ReimsMacOSDriver) cleanupFailedClone(ctx context.Context, cloneName string, cause error, stdout, stderr io.Writer) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if cleanupErr := d.Delete(cleanupCtx, cloneName, false, stdout, stderr); cleanupErr != nil {
+		return errors.Join(cause, fmt.Errorf("clean up incomplete clone %q: %w", cloneName, cleanupErr))
+	}
+	return cause
+}
+
+func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (resultErr error) {
 	c, active, err := d.startClient()
 	if err != nil {
 		return err
@@ -53,16 +77,13 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 		return err
 	}
 	defer release()
-	if vmRunning(ctx, c, sourceName, src) {
-		return fmt.Errorf("stop %s before cloning it", sourceName)
-	}
 	if reims.HasSuspendState(src.Directory) {
 		return i18n.NewCodedError(c.Locale, "E_VM_CLONE_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": sourceName}, nil)
 	}
 	if src.HasInstaller {
 		return fmt.Errorf("exit recovery mode before cloning %s", sourceName)
 	}
-	srcDisk := resolveVMDiskPath(src)
+	srcDisk := src.DiskPath()
 	if srcDisk == "" {
 		return fmt.Errorf("VM %s has no disk path", sourceName)
 	}
@@ -75,16 +96,28 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 			return fmt.Errorf("invalid clone name %q: %s", cloneName, issue.Message)
 		}
 	}
-	if existing, err := c.List(ctx); err == nil {
-		for _, vm := range existing {
-			if strings.EqualFold(vm.Name, cloneName) {
-				return fmt.Errorf("VM name %q is already taken", cloneName)
-			}
-		}
+	overlayPath, err := c.NewCoWImagePath(cloneName)
+	if err != nil {
+		return err
 	}
-	overlayPath := filepath.Join(cfg.ImagesDir(), fmt.Sprintf("cow-%s.qcow2", cloneName))
-	if _, err := os.Stat(overlayPath); err == nil {
+	releaseDisks, err := c.LockCoWDisks(ctx, srcDisk, overlayPath)
+	if err != nil {
+		return err
+	}
+	cloneRegistered := false
+	defer func() {
+		releaseDisks()
+		if resultErr != nil && cloneRegistered {
+			resultErr = d.cleanupFailedClone(ctx, cloneName, resultErr, stdout, stderr)
+		}
+	}()
+	if err := c.CheckCoWCloneSource(ctx, sourceName, srcDisk, cloneName); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(overlayPath); err == nil {
 		return fmt.Errorf("clone overlay already exists: %s", overlayPath)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	env := rt.BuildChildEnv(&cfg, active)
 	_, _ = fmt.Fprintf(stdout, "Creating CoW overlay for %s backed by %s...\n", cloneName, filepath.Base(srcDisk))
@@ -92,11 +125,15 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 		return err
 	}
 	audio, network, logs, capture := src.Audio, src.Network, src.Logs, src.Capture
+	// 克隆默认回到 NAT，不能复用源虚拟机的独立帧端口。
+	if src.NetworkMode == "bridge" {
+		network = true
+	}
 	createOpts := reims.CreateOpts{Name: cloneName, SourceMode: "disk", Disk: overlayPath, DiskMode: "in-place", DiskController: src.DiskController, CPUs: src.CPUs, Memory: src.Memory, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Capture: &capture, Audio: &audio, Network: &network, Logs: &logs, Start: false}
-	if err := c.Create(ctx, createOpts, stdout, stderr); err != nil {
-		_ = os.Remove(overlayPath)
+	if err := c.RegisterCoWClone(ctx, createOpts, stdout, stderr); err != nil {
 		return err
 	}
+	cloneRegistered = true
 	if postSet, ok := reims.PostCreateSetOpts(createOpts); ok {
 		if err := c.Set(ctx, postSet, stdout, stderr); err != nil {
 			_, _ = fmt.Fprintf(stdout, "Warning: could not apply clone settings: %v\n", err)

@@ -17,12 +17,13 @@ import {
   memorySafeLimitGB,
   parseMemoryGB,
   recommendedCPUs,
+  canKeepDisplayPreset,
   fullscreenDisplayPresets,
   FullscreenDisplayPreset,
   hidpiLooksLike,
   hostDisplayAdvice,
   hostDisplayDesc,
-  recommendedDisplayPresets,
+  windowDisplayPresets,
   recommendedMemoryGB,
   recommendedResolution,
   shortGPUName,
@@ -31,7 +32,7 @@ import {
 } from '../lib/format'
 import { applyKernelIrqchip, findOptimization, kernelIrqchipHint, parseKernelIrqchip } from '../lib/optimizations'
 import { useVMStats } from '../lib/vmStats'
-import { createKeymapRequests, keymapPresetUpdate, type KeymapState } from '../lib/vmKeymap'
+import { createKeymapRequests, keymapPresetUpdate, keymapUpdate, type KeymapState } from '../lib/vmKeymap'
 import { createVMSettingRequests, type VMSettingState } from '../lib/vmSettingRequests'
 import { DiskCompactResult, DiskResizeResult, DisplayInfo, DriveShareSettings, HostReport, Locale, Optimization, PluginInfo, SetOpts, SharedFolderInfo, SharedFolderMode, SharedFolderSettings, SMBIOSIdentity, ValidationIssue, VMAffinityStatus, VMDetail, VMStats } from '../types'
 import { Button, IconButton } from '../ui/controls'
@@ -41,6 +42,7 @@ import type { ToastInput } from '../ui/toast'
 import { api } from '../wails'
 import type { app as WailsApp } from '../../wailsjs/go/models'
 import { formatAffinitySummary } from './AffinityDialog'
+import { VMNetworkSettings } from './VMNetworkSettings'
 import type { VMKeymapPreset, VMKeymapHostModifier, VMKeymapGuestModifier } from '../types'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
@@ -168,6 +170,7 @@ interface Props {
   driverID: string
   stats?: VMStats | null
   host: HostReport
+  fixedModeSupported?: boolean
   optimizations?: Optimization[]
   running: boolean
   onCopy?: (text: string) => void
@@ -181,7 +184,7 @@ interface Props {
   onSaved: () => void
 }
 
-export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onToast, onClose, onSaved }) => {
+export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, fixedModeSupported = false, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onToast, onClose, onSaved }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const irqOpt = findOptimization(optimizations, 'kernel_irqchip')
   const base = useMemo(() => baseline(detail, host), [detail, host])
@@ -222,6 +225,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     (patch) => setKeymapState((state) => ({ ...state, ...patch }))))
   const [vmPlugins, setVmPlugins] = useState<PluginInfo[]>([])
   const [vmPluginVals, setVmPluginVals] = useState<Record<string, Record<string, unknown>>>({})
+  const vmPluginSettingsSaveQueues = useRef(new Map<string, Promise<void>>())
   const vmSettingsKey = `${driverID}:${detail.name}`
   const activeVMKeyRef = useRef(vmSettingsKey)
   activeVMKeyRef.current = vmSettingsKey
@@ -254,9 +258,19 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     return () => { live = false }
   }, [driverID, detail.name])
 
-  const updateVMPluginSetting = (pluginID: string, next: Record<string, unknown>) => {
-    setVmPluginVals((prev) => ({ ...prev, [pluginID]: next }))
-    void api.SetPluginSettings(pluginID, vmSettingsKey, next).catch((e) => setErr(parseAppError(e).summary))
+  const updateVMPluginSetting = (pluginID: string, patch: Record<string, unknown>) => {
+    setVmPluginVals((prev) => ({ ...prev, [pluginID]: { ...prev[pluginID], ...patch } }))
+    const queueKey = JSON.stringify([pluginID, vmSettingsKey])
+    const previous = vmPluginSettingsSaveQueues.current.get(queueKey) ?? Promise.resolve()
+    const save = previous.catch((error) => {
+      console.warn('[settings] previous plugin save failed:', error)
+    }).then(() => api.SetPluginSettings(pluginID, vmSettingsKey, patch))
+    vmPluginSettingsSaveQueues.current.set(queueKey, save)
+    void save.catch((e) => setErr(parseAppError(e).summary)).finally(() => {
+      if (vmPluginSettingsSaveQueues.current.get(queueKey) === save) {
+        vmPluginSettingsSaveQueues.current.delete(queueKey)
+      }
+    })
   }
 
   const renderVMPluginGroup = (group: string) => {
@@ -272,7 +286,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             values={vmPluginVals[p.id] ?? {}}
             scopeFilter="vm"
             groupFilter={group}
-            onChange={(next) => updateVMPluginSetting(p.id, next)}
+            onChange={(_, patch) => updateVMPluginSetting(p.id, patch)}
           />
         ))}
       </Suspense>
@@ -294,7 +308,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     hidpi_advice: displayStatus.hidpi_advice,
     recommended_resolution: undefined,
   } : host, [host, displayStatus, activeTargetDisplay])
-  const presets = recommendedDisplayPresets(displayProfile)
+  const presets = windowDisplayPresets(displayProfile, fixedModeSupported)
   const fsPresets = fullscreenDisplayPresets(displayProfile)
   const activePresets: FullscreenDisplayPreset[] = form.borderless ? fsPresets : presets
   const presetHit = activePresets.some((p) => same('resolution', p.resolution, form.resolution))
@@ -984,11 +998,11 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const selectedGPUHint = gpuCompatHint(locale, selectedGPU)
   const vgpu = form.graphics !== 'vmware-svga'
   const targetDisp = activeTargetDisplay
-  const hidpiAdvice = hostDisplayAdvice(displayProfile, tr)
+  const hidpiAdvice = hostDisplayAdvice(displayProfile, tr, presets)
   const resValue = customRes ? CUSTOM : activePresets.find((p) => same('resolution', p.resolution, form.resolution))?.resolution
   const toggleBorderless = (borderless: boolean) => {
     const targetPresets = borderless ? fsPresets : presets
-    if (!customRes && !targetPresets.some((p) => same('resolution', p.resolution, form.resolution))) {
+    if (!customRes && !targetPresets.some((p) => canKeepDisplayPreset(p, form.resolution, borderless))) {
       const nextRes = borderless
         ? (targetDisp && targetDisp.width > 0 && targetDisp.height > 0
           ? `${targetDisp.width}x${targetDisp.height}`
@@ -1155,6 +1169,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
                       p.hidpi ? tr('hidpiPresetBadge') : '',
                       p.scaleBadge ?? '',
                       p.native ? tr('resNativeBadge') : '',
+                      p.scaleToFit ? tr('resScaleToFitWindow') : '',
                       p.recommended ? tr('recommendedBadge') : '',
                     ].filter(Boolean),
                   })),
@@ -1551,19 +1566,14 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           )
         })}
       </SetGroup>
-      <SetGroup title={tr('catNetwork')}>
-        <SetRow
-          {...rowProps('network')}
-          title={tr('networkTitle')}
-          desc={tr('networkDesc')}
-          control={<Switch label={tr('enableNetwork')} checked={!!form.network} onChange={(network) => set({ network })} />}
-        />
+      <VMNetworkSettings name={detail.name} locale={locale} running={running} disabled={busy} stagedDirty={changed.length > 0} onBusy={setBusy} onSaved={onSaved} />
+      <SetGroup>
         <SetRow
           {...rowProps('ssh_port')}
           title={tr('sshForward')}
           desc={sshOn ? <code className="inline-code">{sshCommand(form.ssh_port ?? 0)}</code> : tr('sshOffDesc')}
           disabled={!form.network}
-          reason={tr('sshNeedsNetwork')}
+          reason={tr(detail.network_mode === 'bridge' ? 'sshNeedsNAT' : 'sshNeedsNetwork')}
           control={
             <div className="hstack">
               {sshOn && (
@@ -1607,7 +1617,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         {keymapErr && <div className="notice notice-error" role="alert">{keymapErr}</div>}
         {keymap && <>
           <SetRow title={tr('keymapPresetTitle')} disabled={keymapBusy}
-            desc={keymap.preset === 'off' ? undefined
+            desc={keymap.preset === 'off' && !keymap.capture_host_shortcuts ? undefined
               : !keymap.input_service_available ? tr('keymapInputServiceRequired')
               : !keymap.running ? tr('keymapStopped')
               : keymap.needs_guest_tools && !keymap.guest_connected ? tr('keymapWaiting')
@@ -1621,6 +1631,10 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
                 const request = keymapPresetUpdate(keymap, preset)
                 if (request) void keymapRequests.write(detail.name, request)
               }} />}
+          />
+          <SetRow title={tr('keymapCaptureHostShortcutsTitle')} desc={tr('keymapCaptureHostShortcutsDesc')} disabled={keymapBusy}
+            control={<Switch label={tr('keymapCaptureHostShortcutsTitle')} checked={keymap.capture_host_shortcuts}
+              onChange={(capture_host_shortcuts) => { void keymapRequests.write(detail.name, keymapUpdate(keymap, { capture_host_shortcuts })) }} />}
           />
           {keymap.preset === 'custom' && ([
             ['lwin', 'keymapHostLwin'],
@@ -1644,7 +1658,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
                   { value: 'esc', label: tr('keymapGuestEsc') },
                   { value: 'disabled', label: tr('keymapGuestDisabled') },
                 ]}
-                onChange={(target) => { void keymapRequests.write(detail.name, { preset: 'custom', bindings: { ...keymap.bindings, [modifier]: target } }) }} />}
+                onChange={(target) => { void keymapRequests.write(detail.name, keymapUpdate(keymap, { bindings: { [modifier]: target } })) }} />}
             />
           ))}
         </>}

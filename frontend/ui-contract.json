@@ -125,7 +125,12 @@
     "vm.state.busy",
     "vm.state.error"
   ],
-  "viewLocations": [],
+  "viewLocations": [
+    "sidebar",
+    "vm.tab",
+    "settings",
+    "dialog"
+  ],
   "sdkEvents": [
     "vm.stateChanged",
     "task.started",
@@ -231,12 +236,7 @@
     "layers": [],
     "layoutOptions": [],
     "icons": [],
-    "viewLocations": [
-      "sidebar",
-      "vm.tab",
-      "settings",
-      "dialog"
-    ],
+    "viewLocations": [],
     "sdkEvents": []
   }
 }

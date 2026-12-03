@@ -183,14 +183,14 @@ export type UIContractIcon = (typeof UI_CONTRACT_ICONS)[number]
 export const UI_CONTRACT_ICONS_EXPERIMENTAL = [] as const
 
 // Where plugin `views` can appear.
-export const UI_CONTRACT_VIEW_LOCATIONS = [] as const
-
-export const UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL = [
+export const UI_CONTRACT_VIEW_LOCATIONS = [
   'sidebar',
   'vm.tab',
   'settings',
   'dialog',
 ] as const
+
+export const UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL = [] as const
 
 // UI SDK event stream for interactive themes (`sdk.on(event, cb)`).
 export const UI_CONTRACT_SDK_EVENTS = [

@@ -40,6 +40,7 @@ type Options struct {
 	ColdRebootEnabled      func() bool
 	MigrateLedger          func(*plugin.ArgLedger)
 	PrepareGuestToolsImage func(string, string) error
+	PrepareNetwork         func(context.Context, string, bool) (func(), error)
 }
 
 type ReimsMacOSDriver struct {
@@ -141,6 +142,8 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		return driver.VMInfo{}, err
 	}
 	enrichSuspendDetail(&det)
+	marker := startprep.ReadRecoveryMarker(det.Directory)
+	det.RecoveryMode = marker == "on" || marker == "want"
 	rawBytes, _ := json.Marshal(det)
 	var data map[string]any
 	_ = json.Unmarshal(rawBytes, &data)
@@ -152,7 +155,7 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		CPUs:         det.CPUs,
 		Memory:       det.Memory,
 		DiskSummary:  det.Disk,
-		DiskPath:     resolveVMDiskPath(det),
+		DiskPath:     det.DiskPath(),
 		Directory:    det.Directory,
 		Network:      det.Network,
 		SSHPort:      det.SSHPort,
