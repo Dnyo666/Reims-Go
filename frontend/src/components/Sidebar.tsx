@@ -10,7 +10,7 @@ import { IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { VersionArt } from '../macos/VersionArt'
 import { BrandMark, HostIcon } from '../ui/themeVisuals'
 import { GuestArt, hasGuestArt } from './GuestIcon'
-import { VMAction } from './VMPage'
+import type { VMAction, VMBusyAction } from './VMPage'
 
 export const HOST_ID = '__host__'
 export const INSTALLERS_ID = '__installers__'
@@ -26,7 +26,7 @@ interface Props {
   vms: VMListItem[]
   transitions: Record<string, string>
   /** VM reference key (`vmRefKey`) → currently running action (disables conflicting context menu actions). */
-  busyActions?: Record<string, VMAction>
+  busyActions?: Record<string, VMBusyAction>
   selected: string
   hostReady: boolean
   /** Whether the active runtime supports VM suspend/resume (macOS VMs; other VMs use their `suspend` capability). */

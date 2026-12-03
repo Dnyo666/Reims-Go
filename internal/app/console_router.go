@@ -57,8 +57,20 @@ func (a *App) resolveConsoleRoute(vm driver.VMInfo) (consoleRoute, error) {
 }
 
 // consoleCapture writes one full frame of the guest screen to a fresh temp
-// file and returns its path and format. cleanup removes the file.
+// file and returns its path and format. cleanup removes the file. External
+// agent calls use this so disabling builtin.computer-use blocks QMP access.
 func (a *App) consoleCapture(ctx context.Context, route consoleRoute, maxEdge int) (path, format string, cleanup func(), err error) {
+	return a.consoleCaptureWithMode(ctx, route, maxEdge, false)
+}
+
+// consoleCaptureInternal captures a frame for desktop-owned features
+// (thumbnails and screenshot copy) using the internal QMP fallback when
+// builtin.computer-use is disabled.
+func (a *App) consoleCaptureInternal(ctx context.Context, route consoleRoute, maxEdge int) (path, format string, cleanup func(), err error) {
+	return a.consoleCaptureWithMode(ctx, route, maxEdge, true)
+}
+
+func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, maxEdge int, internal bool) (path, format string, cleanup func(), err error) {
 	a.mu.Lock()
 	if a.cfg == nil {
 		a.mu.Unlock()
@@ -119,10 +131,14 @@ func (a *App) consoleCapture(ctx context.Context, route consoleRoute, maxEdge in
 		}
 		return path, format, cleanup, nil
 	default:
-		service, err := a.computerUseService()
-		if err != nil {
-			cleanup()
-			return "", "", nil, err
+		service := a.computerUseInternalService()
+		if !internal {
+			var svcErr error
+			service, svcErr = a.computerUseService()
+			if svcErr != nil {
+				cleanup()
+				return "", "", nil, svcErr
+			}
 		}
 		if route.vm.Directory == "" {
 			cleanup()

@@ -217,7 +217,7 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, format, cleanup, err := a.consoleCapture(ctx, route, 0)
+	raw, format, cleanup, err := a.consoleCaptureInternal(ctx, route, 0)
 	if err != nil {
 		return fmt.Errorf("capture screen: %w", err)
 	}
@@ -280,7 +280,7 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	raw, format, cleanup, err := a.consoleCapture(ctx, route, thumbWidth)
+	raw, format, cleanup, err := a.consoleCaptureInternal(ctx, route, thumbWidth)
 	if err != nil {
 		return VMThumbnail{}, false
 	}

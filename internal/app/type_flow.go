@@ -167,10 +167,7 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 			pasteCombo = md.PasteCombo()
 		}
 	}
-	computerUse, err := a.computerUseService()
-	if err != nil {
-		return 0, err
-	}
+	computerUse := a.computerUseInternalService()
 
 	// Prefer Guest Tools Unicode injection for:
 	//  - any non-ASCII (Chinese, CJK punctuation, emoji), OR

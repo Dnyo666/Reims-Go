@@ -89,6 +89,8 @@ export type VMAction =
   | 'delete'
   | 'openFolder'
 
+export type VMBusyAction = VMAction | 'pluginCommand'
+
 // Runs from reims-go's pre-extracted HFS+ helper disk (REIMSHELP), bypassing
 // macOS Recovery's `installer -target` fallback to read-only `/` and missing `pkgutil`.
 const OFFLINE_INSTALL_CMD = 'sh /Volumes/REIMSHELP/install.sh'
@@ -131,6 +133,7 @@ interface Props {
   state: string
   /** Whether this VM can suspend and resume (the runtime for macOS VMs, the `suspend` capability for others). */
   canSuspend: boolean
+  currentAgentVersion: number
   /** Whether the native VM-window installation guide is currently active for this boot. */
   guideActive: boolean
   /** Whether the VM-window install guide setting on builtin.guest.macos is enabled. */
@@ -141,8 +144,9 @@ interface Props {
   vmInfo?: VMInfo | null
   host: HostReport
   pending: PendingChange[]
-  busyAction?: VMAction
+  busyAction?: VMBusyAction
   onAction: (action: VMAction) => void
+  onPluginCommand: (pluginID: string, command: string, title: string) => void
   onSettings: () => void
   onOpenAffinity: () => void
   onDelete: () => void
@@ -208,7 +212,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -220,6 +224,17 @@ export const VMPage: React.FC<Props> = ({
   const installing = !!detail && (detail.has_installer || detail.recovery_mode)
   const transitioning = state === 'starting' || state === 'stopping' || state === 'suspending' || state === 'resuming'
   const isMacOSDriver = isMacOSDriverID(driverID)
+  const toolbarMenus = (pluginUI?.menus ?? []).filter(({ slot, when }) => {
+    if (slot !== 'vm.toolbar') return false
+    switch (when) {
+      case undefined:
+      case '': return true
+      case 'vm.running': return running
+      case 'vm.stopped': return state === 'stopped'
+      case 'vm.macos.running': return running && isMacOSDriver && detail?.name === name && !installing && !guideActive
+      default: return false
+    }
+  })
   const canUseHostDNS = !!detail && !installing && !detail.guest_tools_disabled && isMacOSDriver && state !== 'broken'
   // What this VM's driver lets the UI offer (macOS VMs keep everything), and what it runs on.
   const features = vmFeatures({ driver_id: driverID, capabilities: vmInfo?.capabilities })
@@ -759,21 +774,19 @@ export const VMPage: React.FC<Props> = ({
           <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('exportDiagnostics')}>
             <Archive size={14} /> {tr('exportDiagnostics')}
           </Menu.Item>
-          {(pluginUI?.menus ?? [])
-            .filter((m) => m.slot === 'vm.toolbar' && (!m.when || (m.when === 'vm.running' ? running : m.when === 'vm.stopped' ? state === 'stopped' : false)))
-            .map((m) => (
-            <Menu.Item
-              key={`${m.pluginId}:${m.id}`}
-              className="menu-item rg-p-menu-item"
-              onSelect={() => {
-                void api.InvokePluginCommand(m.pluginId ?? '', m.command, { vm: name })
-                  .then(() => onToast(locText(m.title, locale, m.id)))
-                  .catch((e) => onError(tr('failGeneric'), e))
-              }}
-            >
-              {locText(m.title, locale, m.id)}
-            </Menu.Item>
-          ))}
+          {toolbarMenus.map((m) => {
+            const title = locText(m.title, locale, m.id)
+            return (
+              <Menu.Item
+                key={`${m.pluginId}:${m.id}`}
+                className="menu-item rg-p-menu-item"
+                disabled={busy}
+                onSelect={() => onPluginCommand(m.pluginId ?? '', m.command, title)}
+              >
+                {title}
+              </Menu.Item>
+            )
+          })}
           <Menu.Separator className="menu-sep" />
           {suspended && (
             <Menu.Item className="menu-item rg-p-menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
@@ -1252,7 +1265,7 @@ export const VMPage: React.FC<Props> = ({
         const gtMountMode = stats?.guest_tools_mount_mode || detail.guest_tools_mount_mode || ''
         const gtSleepActive = stats?.guest_tools_sleep_guard ?? detail.guest_tools_sleep_active ?? false
         const gtAgentVersion = stats?.guest_tools_agent_version ?? detail.guest_tools_agent_version ?? 0
-        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < 13
+        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < currentAgentVersion
         const gtAttachPending = running && pending.some((p) => p.field === 'guest_tools' && p.to === 'attached')
         // Plugin switched off: show the state and hide controls that would only fail.
         const gtOff = !!detail.guest_tools_disabled

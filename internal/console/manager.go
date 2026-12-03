@@ -9,10 +9,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 )
+
+const vmLifecycleLockFile = ".reims-go-vm-operation.lock"
 
 // Manager arbitrates screen and input operations so concurrent host features
 // never open competing QMP clients for the same VM.
@@ -25,7 +29,14 @@ type Manager struct {
 type vmLock struct {
 	semaphore chan struct{}
 	users     int
-	conn      qmpSession
+}
+
+type lockScopeKey struct{}
+
+type lockScope struct {
+	manager *Manager
+	key     string
+	active  atomic.Bool
 }
 
 type qmpSession interface {
@@ -44,39 +55,21 @@ func NewManager() *Manager {
 	}
 }
 
-// Forget closes the cached QMP session for a VM. Lifecycle code calls this
-// before stopping or deleting the VM so QEMU can release its single-client
-// console socket.
-func (m *Manager) Forget(ctx context.Context, vmDir string) error {
-	lock, release, err := m.acquire(ctx, vmDir)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if lock.conn != nil {
-		err := lock.conn.Close()
-		lock.conn = nil
-		return err
-	}
+// WithVM serializes a lifecycle operation with computer-use requests for the
+// same VM. Nested operations inherit the lock scope through their context.
+func (m *Manager) WithVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {
+	return m.withVM(ctx, vmDir, operation)
+}
+
+// Forget is retained for lifecycle hooks. Each QMP operation closes its
+// connection before returning, so no session remains to release.
+func (m *Manager) Forget(_ context.Context, _ string) error {
 	return nil
 }
 
-// Close releases every cached QMP session when the owning plugin is disposed.
+// Close is retained for the service lifecycle. The manager owns no persistent
+// QMP connections.
 func (m *Manager) Close() {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	dirs := make([]string, 0, len(m.locks))
-	for dir := range m.locks {
-		dirs = append(dirs, dir)
-	}
-	m.mu.Unlock()
-	for _, dir := range dirs {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = m.Forget(ctx, dir)
-		cancel()
-	}
 }
 
 // Screendump writes one PPM frame while holding the VM's console lock.
@@ -85,6 +78,17 @@ func (m *Manager) Screendump(ctx context.Context, vmDir, path string) (string, e
 	err := m.withConn(ctx, vmDir, func(conn qmpSession) error {
 		var err error
 		format, err = conn.Screendump(path)
+		return err
+	})
+	return format, err
+}
+
+// ScreendumpDisplay selects a specific guest display under the same console lock.
+func (m *Manager) ScreendumpDisplay(ctx context.Context, vmDir, path, device string, head int) (string, error) {
+	var format string
+	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		var err error
+		format, err = qmp.ScreendumpDisplay(conn, path, device, head)
 		return err
 	})
 	return format, err
@@ -145,7 +149,7 @@ func (m *Manager) SendPasteShortcutCombo(ctx context.Context, vmDir, combo strin
 
 func (m *Manager) PointerAvailable(ctx context.Context, vmDir string) (bool, error) {
 	var available bool
-	err := m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		mice, err := qmp.QueryMice(conn)
 		if err == nil {
 			available = qmp.HasCurrentAbsoluteMouse(mice)
@@ -156,14 +160,32 @@ func (m *Manager) PointerAvailable(ctx context.Context, vmDir string) (bool, err
 }
 
 func (m *Manager) MouseMove(ctx context.Context, vmDir string, x, y, width, height int) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseMove(conn, x, y, width, height)
 	})
 }
 
 func (m *Manager) MouseButton(ctx context.Context, vmDir, button string, down bool) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseButton(conn, button, down)
+	})
+}
+
+func (m *Manager) MouseButtonAt(ctx context.Context, vmDir string, x, y, width, height int, button string, down bool) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.MouseButtonAt(conn, x, y, width, height, button, down)
+	})
+}
+
+func (m *Manager) SendKey(ctx context.Context, vmDir, key string, down bool) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.SendKey(conn, key, down)
+	})
+}
+
+func (m *Manager) ReleaseInputs(ctx context.Context, vmDir string, keys, buttons []string) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.ReleaseInputs(conn, keys, buttons)
 	})
 }
 
@@ -194,7 +216,7 @@ func (m *Manager) MouseClick(ctx context.Context, vmDir, button string) error {
 }
 
 func (m *Manager) MouseScroll(ctx context.Context, vmDir string, delta int, horizontal bool) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseScroll(conn, delta, horizontal)
 	})
 }
@@ -263,21 +285,38 @@ func normalizeModifier(modifier string) (string, error) {
 }
 
 func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmpSession) error) error {
+	return m.withConnMode(ctx, vmDir, false, operation)
+}
+
+// Single-command operations can close their connection on cancellation.
+// Multi-command jobs need it to release any held guest keys or buttons.
+func (m *Manager) withCancelableConn(ctx context.Context, vmDir string, operation func(qmpSession) error) error {
+	return m.withConnMode(ctx, vmDir, true, operation)
+}
+
+func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool, operation func(qmpSession) error) error {
 	if operation == nil {
 		return errors.New("console operation is unavailable")
 	}
-	lock, release, err := m.acquire(ctx, vmDir)
+	key, err := lockKey(vmDir)
+	if err != nil {
+		return err
+	}
+	nested := m.hasLockScope(ctx, key)
+	_, release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
 	}
 	defer release()
-	// QEMU's QMP Unix socket only serves one client at a time. Hold the per-VM
-	// semaphore across the operation, then close the socket immediately so
-	// suspend/migrate, blockstats, and external reims-ctl calls are never blocked.
-	if lock.conn != nil {
-		_ = lock.conn.Close()
-		lock.conn = nil
+	if !nested {
+		unlockFile, err := filelock.Acquire(ctx, filepath.Join(vmDir, vmLifecycleLockFile), 25*time.Millisecond)
+		if err != nil {
+			return err
+		}
+		defer unlockFile()
 	}
+	// QEMU serves one QMP client at a time. Keep both locks through this
+	// short-lived connection and close it before releasing them.
 	dial := m.dial
 	if dial == nil {
 		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
@@ -288,22 +327,35 @@ func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmp
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = conn.Close()
-	}()
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	defer closeConn()
+	if cancelIO {
+		stopCancel := context.AfterFunc(ctx, closeConn)
+		defer stopCancel()
+	}
 	return operation(conn)
 }
 
-func (m *Manager) withVM(ctx context.Context, vmDir string, operation func() error) error {
+func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {
 	if operation == nil {
 		return errors.New("console operation is unavailable")
+	}
+	key, err := lockKey(vmDir)
+	if err != nil {
+		return err
+	}
+	if m.hasLockScope(ctx, key) {
+		return operation(ctx)
 	}
 	_, release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return operation()
+	scope := &lockScope{manager: m, key: key}
+	scope.active.Store(true)
+	defer scope.active.Store(false)
+	return operation(context.WithValue(ctx, lockScopeKey{}, scope))
 }
 
 func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), error) {
@@ -316,6 +368,9 @@ func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), e
 	key, err := lockKey(vmDir)
 	if err != nil {
 		return nil, nil, err
+	}
+	if m.hasLockScope(ctx, key) {
+		return &vmLock{}, func() {}, nil
 	}
 
 	m.mu.Lock()
@@ -345,11 +400,19 @@ func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), e
 	}
 }
 
+func (m *Manager) hasLockScope(ctx context.Context, key string) bool {
+	if ctx == nil {
+		return false
+	}
+	scope, ok := ctx.Value(lockScopeKey{}).(*lockScope)
+	return ok && scope.manager == m && scope.key == key && scope.active.Load()
+}
+
 func (m *Manager) release(key string, lock *vmLock) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lock.users--
-	if lock.users == 0 && lock.conn == nil && m.locks[key] == lock {
+	if lock.users == 0 && m.locks[key] == lock {
 		delete(m.locks, key)
 	}
 }

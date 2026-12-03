@@ -69,6 +69,7 @@ type AppState struct {
 	DataRoot            dataroot.Status `json:"data_root_status"`
 	DataRootMessage     string          `json:"data_root_message,omitempty"` // why it is read-only, localized
 	AppVersion          string          `json:"app_version"`
+	CurrentAgentVersion int             `json:"current_agent_version"`
 	SafeMode            bool            `json:"safe_mode,omitempty"`
 	PluginCrashDetected bool            `json:"plugin_crash_detected,omitempty"`
 	DetectedLocale      string          `json:"detected_locale,omitempty"`
@@ -109,6 +110,7 @@ type App struct {
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
 	guestToolsConfigLocks sync.Map
+	appWindowGate         sync.Mutex
 	vmDeleteEpochs        map[string]uint64
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
 	imeBridge             *host.IMEBridge
@@ -147,8 +149,7 @@ type App struct {
 	keymapPIDs        map[string]int
 	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
-	// computerUseOwnedVMs records temporary CoW VMs created by an MCP session.
-	// Ownership is process-scoped and disappears when the desktop process exits.
+	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
 
@@ -175,7 +176,14 @@ type Lifecycle struct {
 func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
-	if err != nil {
+	if launch.DataRoot != "" {
+		cfg, err = config.Load(filepath.Join(launch.DataRoot, "reims-go.json"))
+		if err != nil {
+			cfg = config.Default()
+		}
+		cfg.DataRoot = launch.DataRoot
+		needsSetup = false
+	} else if err != nil {
 		cfg = config.Default()
 	}
 	a := &App{
@@ -854,6 +862,7 @@ func (a *App) GetState() AppState {
 		DataRoot:            rootStatus,
 		DataRootMessage:     dataRootMessage(i18n.EffectiveLocale(cfgCopy.Locale), rootStatus),
 		AppVersion:          version.Version,
+		CurrentAgentVersion: guesttools.CurrentAgentVersion,
 		SafeMode:            safeMode,
 		PluginCrashDetected: crashDetected,
 		DetectedLocale:      string(i18n.DetectOSLocaleTag()),
@@ -1132,6 +1141,7 @@ func (a *App) SetDataRoot(dir string) error {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
 	}
 	a.root = st
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
 
