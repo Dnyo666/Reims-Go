@@ -31,6 +31,14 @@ func (s *Service) Resolve(ctx context.Context, driverID, name string) (driver.Dr
 	return s.router.ResolveVM(ctx, name)
 }
 
+// ResolveForDelete also finds registered VMs whose configuration cannot be loaded.
+func (s *Service) ResolveForDelete(ctx context.Context, driverID, name string) (driver.Driver, driver.VMInfo, error) {
+	if driverID != "" {
+		return s.router.ResolveRefForDelete(ctx, driver.NewVMRef(driverID, name))
+	}
+	return s.router.ResolveVM(ctx, name)
+}
+
 func defaultPayload(d driver.Driver, vm driver.VMInfo) plugin.BeforeStartPayload {
 	p := plugin.BeforeStartPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID(),
 		RuntimeKind: d.RuntimeKind(), VMCaps: d.Capabilities(), State: vm.State}
@@ -122,10 +130,15 @@ func (s *Service) ReadLogs(ctx context.Context, ref driver.VMRef, serial bool) (
 }
 
 func (s *Service) Delete(ctx context.Context, ref driver.VMRef, keepFiles bool, stdout, stderr io.Writer) error {
-	d, vm, err := s.Resolve(ctx, ref.DriverID, ref.Name)
+	d, vm, err := s.ResolveForDelete(ctx, ref.DriverID, ref.Name)
 	if err != nil {
 		return err
 	}
+	return s.DeleteResolved(ctx, d, vm, keepFiles, stdout, stderr)
+}
+
+// DeleteResolved uses the VM resolved for the caller's deletion flow.
+func (s *Service) DeleteResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, keepFiles bool, stdout, stderr io.Writer) error {
 	if err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr); err != nil {
 		return err
 	}
@@ -141,7 +154,7 @@ func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout
 		return err
 	}
 	if s.reg != nil {
-		s.reg.Hooks().DispatchObserve(plugin.EventVMBeforeStop, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
+		s.reg.Hooks().DispatchBeforeStop(ctx, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
 	}
 	if err := d.Stop(ctx, ref.Name, force, stdout, stderr); err != nil {
 		return err
@@ -164,7 +177,7 @@ func (s *Service) Suspend(ctx context.Context, ref driver.VMRef, progress func(d
 	ref = vm.Ref()
 	ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
 	if s.reg != nil {
-		s.reg.Hooks().DispatchObserve(plugin.EventVMBeforeStop, ev)
+		s.reg.Hooks().DispatchBeforeStop(ctx, ev)
 	}
 	res, err := sd.Suspend(ctx, driver.SuspendRequest{Ref: ref, Progress: progress, Stdout: stdout, Stderr: stderr})
 	if err != nil {

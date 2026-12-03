@@ -1,6 +1,261 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-30T00:00:00Z",
-  "plugins": [],
+  "updated_at": "2026-12-02T15:18:51.926Z",
+  "plugins": [
+    {
+      "id": "reims.agent",
+      "version": "0.1.0",
+      "name": {
+        "zh-CN": "MCP服务",
+        "en-US": "MCP Service"
+      },
+      "description": {
+        "zh-CN": "通过宿主授权的控制通道向 MCP 客户端提供虚拟机交互工具",
+        "en-US": "Provides VM interaction tools to MCP clients through host-authorized channels"
+      },
+      "publisher": "Reims-Go",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "official",
+      "kind": "tool",
+      "tier": "L3",
+      "homepage": "https://github.com/reims-go/reims-agent",
+      "readme_url": "https://github.com/reims-go/reims-agent#readme",
+      "engines": {
+        "pluginApi": "^1.1.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "vm:read",
+        "vm:control",
+        "vm:screen",
+        "qmp:write"
+      ],
+      "download_url": "https://github.com/reims-go/reims-agent/releases/download/v0.1.0/reims.agent-0.1.0.zip",
+      "sha256": "0c662804508b1b6b06e10f80f395b28814cc4e280907f833c5e629d3293dac79",
+      "size_bytes": 4510547,
+      "changelog": {
+        "zh-CN": "首个正式版本：提供受宿主按虚拟机授权的 MCP 服务，支持截图、批量桌面操作、光标去噪屏幕等待、DPAPI 自动解锁、SSH/SFTP 及隔离 CoW 测试运行。",
+        "en-US": "Initial stable release: official host-authorized MCP service for per-VM screenshots, batched desktop controls, cursor-tolerant screen waits, DPAPI unlock, SSH/SFTP, and isolated CoW test runs."
+      },
+      "tags": [
+        "mcp",
+        "agent",
+        "computer-use",
+        "ssh",
+        "automation",
+        "MCP"
+      ],
+      "updated_at": "2026-12-02T15:18:49.412Z"
+    },
+    {
+      "id": "official.lang.zh-tw",
+      "version": "1.0.0",
+      "name": {
+        "zh-CN": "繁体中文语言包",
+        "en-US": "Traditional Chinese Language Pack",
+        "zh-TW": "繁體中文語言套件",
+        "zh-HK": "繁體中文語言套件"
+      },
+      "description": {
+        "zh-CN": "为 Reims-Go 提供完整的繁体中文界面、安装引导、系统托盘与命令行本地化",
+        "en-US": "Complete Traditional Chinese UI, install guide, system tray, and CLI localization for Reims-Go",
+        "zh-TW": "為 Reims-Go 提供完整的繁體中文介面、安裝引導、系統匣與命令列本地化"
+      },
+      "publisher": "Reims-Go",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "official",
+      "kind": "locale",
+      "tier": "L1",
+      "homepage": "https://github.com/reims-go/lang-zh-tw",
+      "readme_url": "https://github.com/reims-go/lang-zh-tw#readme",
+      "engines": {
+        "reims-go": ">=0.2.9",
+        "pluginApi": "^1.0.0"
+      },
+      "download_url": "https://github.com/reims-go/lang-zh-tw/releases/download/v1.0.0/official.lang.zh-tw-1.0.0.zip",
+      "sha256": "2ff6ad79357035d68bbebe0e3700e8ef2b30d4d9ef44181532959a4525cbfbc6",
+      "size_bytes": 37805,
+      "changelog": {
+        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1183/1183 条，100% 覆盖率），含 macOS 繁体中文术语表与内置扩展名称本地化。",
+        "en-US": "Initial stable release: 100% coverage across all 7 domains (1183/1183 keys), including Traditional Chinese macOS glossary and built-in plugin manifest overrides."
+      },
+      "tags": [
+        "locale",
+        "i18n",
+        "zh-TW",
+        "traditional-chinese",
+        "繁體中文"
+      ],
+      "updated_at": "2026-12-02T15:18:50.278Z"
+    },
+    {
+      "id": "community.lang.ko-kr",
+      "version": "1.0.0",
+      "name": {
+        "zh-CN": "韩语语言包",
+        "en-US": "Korean Language Pack",
+        "ko-KR": "한국어 언어팩"
+      },
+      "description": {
+        "zh-CN": "为 Reims-Go 提供完整的韩语界面、安装引导、系统托盘与命令行本地化",
+        "en-US": "Complete Korean UI, install guide, system tray, and CLI localization for Reims-Go",
+        "ko-KR": "Reims-Go의 화면, 설치 가이드, 시스템 트레이, 명령줄을 한국어로 표시합니다"
+      },
+      "publisher": "jinhyeok694",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "community",
+      "kind": "locale",
+      "tier": "L1",
+      "homepage": "https://github.com/jinhyeok694/reims-go-lang-ko-kr",
+      "readme_url": "https://github.com/jinhyeok694/reims-go-lang-ko-kr#readme",
+      "engines": {
+        "reims-go": ">=0.2.9",
+        "pluginApi": "^1.0.0"
+      },
+      "download_url": "https://github.com/jinhyeok694/reims-go-lang-ko-kr/releases/download/v1.0.0/community.lang.ko-kr-1.0.0.zip",
+      "sha256": "9e4dca0c87afd550e4988c33043d1437c4031ed0da279ac26d98425a76bb2157",
+      "size_bytes": 38451,
+      "changelog": {
+        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1183/1183 条，100% 覆盖率），含 macOS 韩语官方术语表与内置扩展名称本地化。",
+        "en-US": "Initial stable release: 100% coverage across all 7 domains (1183/1183 keys), including Korean macOS glossary and built-in plugin manifest overrides.",
+        "ko-KR": "첫 정식 버전: 7개 언어 영역 전체 100% 번역(1183/1183개 키), macOS 한국어 공식 용어집과 내장 플러그인 이름 현지화 포함."
+      },
+      "tags": [
+        "locale",
+        "i18n",
+        "ko-KR",
+        "korean",
+        "한국어"
+      ],
+      "updated_at": "2026-12-02T15:18:50.654Z"
+    },
+    {
+      "id": "abadx.lang.es-es",
+      "version": "1.0.1",
+      "name": {
+        "zh-CN": "西班牙语语言包",
+        "en-US": "Spanish Language Pack",
+        "es-ES": "Paquete de idioma español"
+      },
+      "description": {
+        "zh-CN": "为 Reims-Go 提供西班牙语界面、Win32 安装引导、系统托盘与命令行本地化",
+        "en-US": "Provides Spanish UI, Win32 install guide, system tray, and CLI localization for Reims-Go",
+        "es-ES": "Añade la interfaz en español a Reims-Go, con guía de instalación Win32, bandeja del sistema y línea de comandos"
+      },
+      "publisher": "AbadXDev",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "community",
+      "kind": "locale",
+      "tier": "L1",
+      "homepage": "https://github.com/AbadXDev/reims-go-lang-es-es",
+      "readme_url": "https://github.com/AbadXDev/reims-go-lang-es-es#readme",
+      "engines": {
+        "pluginApi": "^1.0.0"
+      },
+      "download_url": "https://github.com/AbadXDev/reims-go-lang-es-es/releases/download/v1.0.1/abadx.lang.es-es-1.0.1.zip",
+      "sha256": "0cc657e11f93999de0c50fa96530582631dbbcc88481e5897d27eeb7d745da45",
+      "size_bytes": 34952,
+      "changelog": {
+        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1264/1264 条，100% 覆盖率），含 macOS 西班牙语术语表与内置扩展名称本地化。",
+        "en-US": "Initial stable release: 100% coverage across all 7 domains (1264/1264 keys), including Spanish macOS glossary and built-in plugin manifest overrides.",
+        "es-ES": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados."
+      },
+      "tags": [
+        "locale",
+        "i18n",
+        "es-ES",
+        "spanish",
+        "español"
+      ],
+      "updated_at": "2026-12-02T15:18:50.860Z"
+    },
+    {
+      "id": "community.lang.ar-sa",
+      "version": "1.0.0",
+      "name": {
+        "zh-CN": "阿拉伯语语言包",
+        "en-US": "Arabic Language Pack"
+      },
+      "description": {
+        "zh-CN": "为 Reims-Go 提供完整的阿拉伯语界面、系统托盘与命令行本地化",
+        "en-US": "Provides full Arabic UI, system tray, Windows install guide, and CLI localization for Reims-Go"
+      },
+      "publisher": "Nawaf",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "community",
+      "kind": "locale",
+      "tier": "L1",
+      "homepage": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release",
+      "readme_url": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release#readme",
+      "engines": {
+        "pluginApi": "^1.0.0"
+      },
+      "download_url": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release/releases/download/v1.0.0/community.lang.ar-sa-1.0.0.zip",
+      "sha256": "b952dbf59588e0560402b57cfde8e47ed9e69f7a2090d64e96c431fb75056b39",
+      "size_bytes": 37122,
+      "changelog": {
+        "en-US": "Initial stable release: full Arabic (ar-SA) localization covering all 1,183 keys.",
+        "zh-CN": "首个正式版本：完整阿拉伯语（ar-SA）语言包，覆盖全部 1,183 条词条。"
+      },
+      "tags": [
+        "locale",
+        "i18n",
+        "ar-SA",
+        "arabic",
+        "العربية"
+      ],
+      "updated_at": "2026-12-02T15:18:51.657Z"
+    },
+    {
+      "id": "yfl520.theme.wallpaper-studio",
+      "version": "1.1.0",
+      "name": {
+        "zh-CN": "动态壁纸工坊",
+        "en-US": "Wallpaper Studio"
+      },
+      "description": {
+        "zh-CN": "可交互的动态壁纸主题：导入本机图片、GIF 与 MP4/WebM 视频作为窗口背景，支持定时轮播、实时调节背景遮罩与卡片不透明度，虚拟机运行时自动暂停视频以节省资源",
+        "en-US": "Interactive wallpaper theme: use local images, GIFs, and MP4/WebM videos as the window background, with slideshow, live dimming and card opacity controls, and automatic video pause while a VM is running"
+      },
+      "publisher": "yfl520",
+      "license": "Apache-2.0",
+      "channel": "stable",
+      "trust": "community",
+      "kind": "theme",
+      "tier": "L1",
+      "homepage": "https://github.com/yfl520/reims-theme-wallpaper-studio",
+      "readme_url": "https://github.com/yfl520/reims-theme-wallpaper-studio#readme",
+      "engines": {
+        "pluginApi": "^1.0.0",
+        "uiApi": "^2.0.0"
+      },
+      "permissions": [
+        "ui:script"
+      ],
+      "download_url": "https://github.com/yfl520/reims-theme-wallpaper-studio/releases/download/v1.1.0/yfl520.theme.wallpaper-studio-1.1.0.zip",
+      "sha256": "f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d",
+      "size_bytes": 29496,
+      "changelog": {
+        "zh-CN": "首个上架版本：导入本机图片、GIF 与 MP4/WebM 视频壁纸，支持定时轮播、背景遮罩与卡片不透明度实时调节、虚拟机运行时自动暂停视频、清空壁纸库，内置昼夜双景与 6 套配色",
+        "en-US": "First marketplace release: import local images, GIFs, and MP4/WebM videos as wallpapers, with slideshow, live dimming and card opacity controls, automatic video pause while a VM is running, a clear library action, built-in day and night backdrops, and 6 accent schemes"
+      },
+      "tags": [
+        "theme",
+        "wallpaper",
+        "video",
+        "glass",
+        "动态壁纸",
+        "交互主题"
+      ],
+      "updated_at": "2026-12-02T15:18:51.925Z"
+    }
+  ],
   "withdrawn": []
 }

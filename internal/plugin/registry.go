@@ -117,6 +117,7 @@ type Registry struct {
 	settingsPages  []SettingsPageContribution
 	statusItems    []StatusItemContribution
 	panels         []PanelContribution
+	views          []ViewContribution
 	imageSources   []ImageSourceContribution
 	diagnostics    []RegisteredDiagnostics
 }
@@ -369,27 +370,41 @@ func (r *Registry) Reconcile(ctx context.Context) {
 	for {
 		var toDispose []*pluginEntry
 		r.mu.RLock()
-		dependedOn := make(map[string]bool)
-		for _, e := range r.entries {
-			if e.scope == nil {
-				continue
-			}
-			for _, req := range e.def.Manifest.Requires {
-				if svc, ok := r.services[req.Service]; ok && svc.pluginID != e.def.Manifest.ID {
-					dependedOn[svc.pluginID] = true
-				}
-			}
-		}
+		requiredBy := make(map[string][]*pluginEntry)
+		scheduled := make(map[string]bool)
 		var allDue []*pluginEntry
-		for _, e := range r.entries {
+		for id, e := range r.entries {
 			if e.scope == nil {
 				continue
 			}
 			if !e.def.Desired || !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
 				allDue = append(allDue, e)
-				if !dependedOn[e.def.Manifest.ID] {
-					toDispose = append(toDispose, e)
+				scheduled[id] = true
+			}
+			for _, req := range e.def.Manifest.Requires {
+				if req.Optional {
+					continue
 				}
+				if svc, ok := r.services[req.Service]; ok && svc.pluginID != id {
+					requiredBy[svc.pluginID] = append(requiredBy[svc.pluginID], e)
+				}
+			}
+		}
+		// A provider scheduled to close still publishes its service. Include
+		// its required consumers before selecting leaves, even when their
+		// requirements are currently satisfied.
+		for i := 0; i < len(allDue); i++ {
+			for _, consumer := range requiredBy[allDue[i].def.Manifest.ID] {
+				id := consumer.def.Manifest.ID
+				if !scheduled[id] {
+					scheduled[id] = true
+					allDue = append(allDue, consumer)
+				}
+			}
+		}
+		for _, e := range allDue {
+			if len(requiredBy[e.def.Manifest.ID]) == 0 {
+				toDispose = append(toDispose, e)
 			}
 		}
 		// Break cycles if every due plugin is mutually depended upon.
@@ -605,6 +620,10 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		pnl.PluginID = pid
 		r.RegisterPanel(sc, pnl)
 	}
+	for _, view := range m.Contributes.Views {
+		view.PluginID = pid
+		r.RegisterView(sc, view)
+	}
 	for _, src := range m.Contributes.ImageSources {
 		src.PluginID = pid
 		r.RegisterImageSource(sc, src)
@@ -802,6 +821,47 @@ func (r *Registry) Themes() []ThemeContribution {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// PluginOwnsTheme reports whether pluginID declares or currently registers
+// themeID. Works even when external plugins are not activated (e.g. safe mode).
+func (r *Registry) PluginOwnsTheme(pluginID, themeID string) bool {
+	if pluginID == "" || themeID == "" {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if th, ok := r.themes[themeID]; ok && th.PluginID == pluginID {
+		return true
+	}
+	if e, ok := r.entries[pluginID]; ok {
+		for _, th := range e.def.Manifest.Contributes.Themes {
+			if th.ID == themeID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ThemeOwner returns the plugin ID that registers or declares themeID, or "".
+func (r *Registry) ThemeOwner(themeID string) string {
+	if themeID == "" {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if th, ok := r.themes[themeID]; ok && th.PluginID != "" {
+		return th.PluginID
+	}
+	for pid, e := range r.entries {
+		for _, th := range e.def.Manifest.Contributes.Themes {
+			if th.ID == themeID {
+				return pid
+			}
+		}
+	}
+	return ""
 }
 
 func (r *Registry) RegisterUIScript(sc *Scope, us UIScriptContribution) {
@@ -1373,6 +1433,81 @@ func (r *Registry) Panels(slot string) []PanelContribution {
 		}
 	}
 	return out
+}
+
+func (r *Registry) RegisterView(sc *Scope, view ViewContribution) {
+	view.ID = strings.TrimSpace(view.ID)
+	if view.ID == "" {
+		return
+	}
+	location, ok := ViewLocationCatalog[view.Location]
+	if !ok {
+		return
+	}
+	view.PluginID = sc.PluginID()
+	r.mu.Lock()
+	count := 0
+	for _, existing := range r.views {
+		if existing.PluginID != view.PluginID {
+			continue
+		}
+		if existing.ID == view.ID {
+			r.mu.Unlock()
+			return
+		}
+		if existing.Location == view.Location {
+			count++
+		}
+	}
+	if location.PerPlugin > 0 && count >= location.PerPlugin {
+		r.mu.Unlock()
+		return
+	}
+	r.views = append(r.views, view)
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		kept := r.views[:0]
+		for _, item := range r.views {
+			if !(item.PluginID == sc.PluginID() && item.ID == view.ID) {
+				kept = append(kept, item)
+			}
+		}
+		r.views = kept
+		r.mu.Unlock()
+	})
+}
+
+func (r *Registry) Views(location string) []ViewContribution {
+	r.mu.RLock()
+	out := make([]ViewContribution, 0, len(r.views))
+	for _, view := range r.views {
+		if location == "" || view.Location == location {
+			out = append(out, view)
+		}
+	}
+	r.mu.RUnlock()
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (r *Registry) View(pluginID, viewID string) (ViewContribution, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, view := range r.views {
+		if view.PluginID == pluginID && view.ID == viewID {
+			return view, true
+		}
+	}
+	return ViewContribution{}, false
 }
 
 func (r *Registry) RegisterImageSource(sc *Scope, src ImageSourceContribution) {

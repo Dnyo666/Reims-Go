@@ -147,6 +147,7 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 				ColdRebootEnabled:      func() bool { return settingOn(cb, SettingWin10ColdReboot) },
 				MigrateLedger:          func(l *plugin.ArgLedger) { MigrateLedger(l) },
 				PrepareGuestToolsImage: cb.BuildGuestToolsImage,
+				PrepareNetwork:         cb.PrepareVMNetwork,
 			})
 			sc.Registry().RegisterGuestDriver(sc, IDDriver, drv)
 

@@ -6,6 +6,10 @@ export function AddVMSharedFolder(arg1, arg2) {
   return window['go']['app']['App']['AddVMSharedFolder'](arg1, arg2);
 }
 
+export function ApplyVMNetwork(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ApplyVMNetwork'](arg1, arg2, arg3);
+}
+
 export function ApplyVMSMBIOS(arg1, arg2) {
   return window['go']['app']['App']['ApplyVMSMBIOS'](arg1, arg2);
 }
@@ -56,22 +60,6 @@ export function CompactVMDisk(arg1) {
 
 export function CompactVMDiskWithDriver(arg1, arg2) {
   return window['go']['app']['App']['CompactVMDiskWithDriver'](arg1, arg2);
-}
-
-export function OptimizeVMDisk(arg1) {
-  return window['go']['app']['App']['OptimizeVMDisk'](arg1);
-}
-
-export function OptimizeVMDiskWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['OptimizeVMDiskWithDriver'](arg1, arg2);
-}
-
-export function OpenWindowsSecurityExclusions() {
-  return window['go']['app']['App']['OpenWindowsSecurityExclusions']();
-}
-
-export function GetDefenderExclusionCommand() {
-  return window['go']['app']['App']['GetDefenderExclusionCommand']();
 }
 
 export function CompleteSetup(arg1) {
@@ -222,6 +210,10 @@ export function GetActiveTheme() {
   return window['go']['app']['App']['GetActiveTheme']();
 }
 
+export function GetDefenderExclusionCommand() {
+  return window['go']['app']['App']['GetDefenderExclusionCommand']();
+}
+
 export function GetGuestToolsHostDNS(arg1) {
   return window['go']['app']['App']['GetGuestToolsHostDNS'](arg1);
 }
@@ -262,10 +254,6 @@ export function GetVMAffinityWithDriver(arg1, arg2) {
   return window['go']['app']['App']['GetVMAffinityWithDriver'](arg1, arg2);
 }
 
-export function GetVMKeymap(arg1) {
-  return window['go']['app']['App']['GetVMKeymap'](arg1);
-}
-
 export function GetVMDetail(arg1) {
   return window['go']['app']['App']['GetVMDetail'](arg1);
 }
@@ -282,8 +270,20 @@ export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
 
+export function GetVMKeymap(arg1) {
+  return window['go']['app']['App']['GetVMKeymap'](arg1);
+}
+
 export function GetVMMacOS(arg1) {
   return window['go']['app']['App']['GetVMMacOS'](arg1);
+}
+
+export function GetVMNetworkPlan(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetVMNetworkPlan'](arg1, arg2, arg3);
+}
+
+export function GetVMNetworkSettings(arg1) {
+  return window['go']['app']['App']['GetVMNetworkSettings'](arg1);
 }
 
 export function GetVMNote(arg1) {
@@ -346,6 +346,10 @@ export function InstallMarketPlugin(arg1, arg2) {
   return window['go']['app']['App']['InstallMarketPlugin'](arg1, arg2);
 }
 
+export function InstallNpcap() {
+  return window['go']['app']['App']['InstallNpcap']();
+}
+
 export function InstallPluginArchive(arg1) {
   return window['go']['app']['App']['InstallPluginArchive'](arg1);
 }
@@ -372,6 +376,10 @@ export function ListDrivers() {
 
 export function ListInstallers() {
   return window['go']['app']['App']['ListInstallers']();
+}
+
+export function ListNetworkAdapters() {
+  return window['go']['app']['App']['ListNetworkAdapters']();
 }
 
 export function ListOfflineReleases() {
@@ -432,6 +440,22 @@ export function OpenVSCodeSSH(arg1, arg2) {
 
 export function OpenVSCodeSSHWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['OpenVSCodeSSHWithDriver'](arg1, arg2, arg3);
+}
+
+export function OpenWindowsCoreIsolation() {
+  return window['go']['app']['App']['OpenWindowsCoreIsolation']();
+}
+
+export function OpenWindowsSecurityExclusions() {
+  return window['go']['app']['App']['OpenWindowsSecurityExclusions']();
+}
+
+export function OptimizeVMDisk(arg1) {
+  return window['go']['app']['App']['OptimizeVMDisk'](arg1);
+}
+
+export function OptimizeVMDiskWithDriver(arg1, arg2) {
+  return window['go']['app']['App']['OptimizeVMDiskWithDriver'](arg1, arg2);
 }
 
 export function PanelBridgeCall(arg1, arg2, arg3) {
@@ -550,6 +574,10 @@ export function SetDataRoot(arg1) {
   return window['go']['app']['App']['SetDataRoot'](arg1);
 }
 
+export function SetEnableHypervisorSwitch(arg1) {
+  return window['go']['app']['App']['SetEnableHypervisorSwitch'](arg1);
+}
+
 export function SetGuestPreventSleep(arg1, arg2) {
   return window['go']['app']['App']['SetGuestPreventSleep'](arg1, arg2);
 }
@@ -560,6 +588,10 @@ export function SetGuestToolsHostDNS(arg1, arg2) {
 
 export function SetHostDNSConfig(arg1) {
   return window['go']['app']['App']['SetHostDNSConfig'](arg1);
+}
+
+export function SetHypervisorBoot(arg1) {
+  return window['go']['app']['App']['SetHypervisorBoot'](arg1);
 }
 
 export function SetLocale(arg1) {
@@ -594,12 +626,12 @@ export function SetVMDisplayWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMDisplayWithDriver'](arg1, arg2, arg3);
 }
 
-export function SetVMKeymap(arg1, arg2) {
-  return window['go']['app']['App']['SetVMKeymap'](arg1, arg2);
-}
-
 export function SetVMDriveShareSettings(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMDriveShareSettings'](arg1, arg2, arg3);
+}
+
+export function SetVMKeymap(arg1, arg2) {
+  return window['go']['app']['App']['SetVMKeymap'](arg1, arg2);
 }
 
 export function SetVMNote(arg1, arg2) {

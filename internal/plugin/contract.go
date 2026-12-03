@@ -32,6 +32,7 @@ const (
 // ContributionCatalog lists every `contributes` key (its JSON name).
 var ContributionCatalog = map[string]ContractStatus{
 	"themes":         ContractStable,
+	"channels":       ContractStable,
 	"uiScripts":      ContractExperimental, // theme.uiScript is the implemented path
 	"locales":        ContractStable,
 	"inputFilters":   ContractStable,
@@ -50,7 +51,7 @@ var ContributionCatalog = map[string]ContractStatus{
 	"statusItems":    ContractExperimental,
 	"panels":         ContractStable,
 	"imageSources":   ContractStable,
-	"views":          ContractExperimental,
+	"views":          ContractStable,
 	"diagnostics":    ContractExperimental,
 }
 
@@ -118,10 +119,10 @@ type ViewLocationSpec struct {
 
 // ViewLocationCatalog lists `views[].location` values.
 var ViewLocationCatalog = map[string]ViewLocationSpec{
-	"sidebar":  {Status: ContractExperimental, PerPlugin: 2},
-	"vm.tab":   {Status: ContractExperimental, PerPlugin: 4},
-	"settings": {Status: ContractExperimental, PerPlugin: 1},
-	"dialog":   {Status: ContractExperimental, PerPlugin: 8},
+	"sidebar":  {Status: ContractStable, PerPlugin: 2},
+	"vm.tab":   {Status: ContractStable, PerPlugin: 4},
+	"settings": {Status: ContractStable, PerPlugin: 1},
+	"dialog":   {Status: ContractStable, PerPlugin: 8},
 }
 
 // UILayerCatalog lists full-window layers.
@@ -154,37 +155,38 @@ type BridgeMethodSpec struct {
 
 // BridgeMethodCatalog lists bridgeApi 1.0 methods.
 var BridgeMethodCatalog = map[string]BridgeMethodSpec{
-	"hello":          {Status: ContractStable},
-	"i18n.getBundle": {Status: ContractStable},
-	"ui.notify":      {Status: ContractStable, Permission: "ui:notify"},
-	"vm.list":        {Status: ContractStable, Permission: "vm:read"},
-	"command.invoke": {Status: ContractStable, Permission: "ui:slot"},
+	"hello":           {Status: ContractStable},
+	"i18n.getBundle":  {Status: ContractStable},
+	"ui.notify":       {Status: ContractStable, Permission: "ui:notify"},
+	"ui.confirm":      {Status: ContractStable, Permission: "ui:notify"},
+	"ui.copy":         {Status: ContractStable, Permission: "ui:slot"},
+	"ui.openExternal": {Status: ContractStable, Permission: "ui:slot"},
+	"vm.list":         {Status: ContractStable, Permission: "vm:read"},
+	"command.invoke":  {Status: ContractStable, Permission: "ui:slot"},
+	"storage.get":     {Status: ContractStable, Permission: "fs:plugin_data"},
+	"storage.set":     {Status: ContractStable, Permission: "fs:plugin_data"},
+	"storage.list":    {Status: ContractStable, Permission: "fs:plugin_data"},
+	"storage.delete":  {Status: ContractStable, Permission: "fs:plugin_data"},
 
-	"ui.confirm":         {Status: ContractExperimental, Permission: "ui:notify"},
-	"ui.showForm":        {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.setTitle":        {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.setBadge":        {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.openView":        {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.close":           {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.navigate":        {Status: ContractExperimental, Permission: "ui:slot"},
-	"ui.openExternal":    {Status: ContractExperimental, Permission: "ui:slot"},
-	"vm.get":             {Status: ContractExperimental, Permission: "vm:read"},
-	"settings.get":       {Status: ContractExperimental},
-	"settings.set":       {Status: ContractExperimental},
-	"storage.get":        {Status: ContractExperimental, Permission: "fs:plugin_data"},
-	"storage.set":        {Status: ContractExperimental, Permission: "fs:plugin_data"},
-	"storage.list":       {Status: ContractExperimental, Permission: "fs:plugin_data"},
-	"storage.delete":     {Status: ContractExperimental, Permission: "fs:plugin_data"},
-	"file.pick":          {Status: ContractExperimental, Permission: "fs:pick"},
-	"file.save":          {Status: ContractExperimental, Permission: "fs:pick"},
-	"file.read":          {Status: ContractExperimental, Permission: "fs:pick"},
-	"file.write":         {Status: ContractExperimental, Permission: "fs:pick"},
-	"task.start":         {Status: ContractExperimental, Permission: "task:progress"},
-	"task.update":        {Status: ContractExperimental, Permission: "task:progress"},
-	"task.finish":        {Status: ContractExperimental, Permission: "task:progress"},
-	"net.fetch":          {Status: ContractExperimental, Permission: "net:"}, // matched against net:<origin>
-	"events.subscribe":   {Status: ContractExperimental},
-	"events.unsubscribe": {Status: ContractExperimental},
+	"ui.showForm":        {Status: ContractStable, Permission: "ui:slot"},
+	"ui.setTitle":        {Status: ContractStable, Permission: "ui:slot"},
+	"ui.setBadge":        {Status: ContractStable, Permission: "ui:slot"},
+	"ui.openView":        {Status: ContractStable, Permission: "ui:slot"},
+	"ui.close":           {Status: ContractStable, Permission: "ui:slot"},
+	"ui.navigate":        {Status: ContractStable, Permission: "ui:slot"},
+	"vm.get":             {Status: ContractStable, Permission: "vm:read"},
+	"settings.get":       {Status: ContractStable},
+	"settings.set":       {Status: ContractStable},
+	"file.pick":          {Status: ContractStable, Permission: "fs:pick"},
+	"file.save":          {Status: ContractStable, Permission: "fs:pick"},
+	"file.read":          {Status: ContractStable, Permission: "fs:pick"},
+	"file.write":         {Status: ContractStable, Permission: "fs:pick"},
+	"task.start":         {Status: ContractStable, Permission: "task:progress"},
+	"task.update":        {Status: ContractStable, Permission: "task:progress"},
+	"task.finish":        {Status: ContractStable, Permission: "task:progress"},
+	"net.fetch":          {Status: ContractStable, Permission: "net:"}, // matched against net:<origin>
+	"events.subscribe":   {Status: ContractStable},
+	"events.unsubscribe": {Status: ContractStable},
 }
 
 // BridgeMethodAliases maps pre-1.0 method names to their bridgeApi 1.0 names.
@@ -194,9 +196,9 @@ var BridgeMethodAliases = map[string]string{"notify": "ui.notify"}
 var BridgeEventCatalog = map[string]ContractStatus{
 	"theme.changed":          ContractStable,
 	"locale.changed":         ContractStable,
-	"vm.stateChanged":        ContractExperimental,
-	"view.visibilityChanged": ContractExperimental,
-	"task.updated":           ContractExperimental,
+	"vm.stateChanged":        ContractStable,
+	"view.visibilityChanged": ContractStable,
+	"task.updated":           ContractStable,
 }
 
 // ResolveBridgeMethod maps an incoming method name to its catalog entry.
@@ -263,6 +265,23 @@ var reContributionID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 // catalogs: unknown slots, locations, layout values or icon names are errors;
 // experimental ones are accepted and reported by ContractFindings.
 func validateUIContract(m Manifest) error {
+	channelIDs := make(map[string]bool, len(m.Contributes.Channels))
+	for _, channel := range m.Contributes.Channels {
+		if channel.ID != strings.TrimSpace(channel.ID) || !reContributionID.MatchString(channel.ID) {
+			return fmt.Errorf("invalid channel id %q", channel.ID)
+		}
+		if channelIDs[channel.ID] {
+			return fmt.Errorf("duplicate channel id %q", channel.ID)
+		}
+		channelIDs[channel.ID] = true
+		if channel.Framing != "jsonl" {
+			return fmt.Errorf("channel %q uses unsupported framing %q", channel.ID, channel.Framing)
+		}
+	}
+	if len(channelIDs) > 0 && strings.TrimSpace(m.Entry.Sidecar) == "" {
+		return fmt.Errorf("plugin channels require a Sidecar entry")
+	}
+
 	checkSlot := func(what, id, slot, kind string) error {
 		spec, ok := UISlotCatalog[slot]
 		if !ok {

@@ -28,6 +28,26 @@ func Load(path, format string) (image.Image, error) {
 	return decodePPM(bufio.NewReader(f))
 }
 
+// Size returns the source-frame dimensions without decoding its pixels.
+func Size(path, format string) (image.Point, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return image.Point{}, err
+	}
+	defer f.Close()
+	if format == "png" {
+		cfg, err := png.DecodeConfig(bufio.NewReader(f))
+		if err != nil {
+			return image.Point{}, err
+		}
+		return image.Pt(cfg.Width, cfg.Height), nil
+	}
+	if format != "ppm" {
+		return image.Point{}, fmt.Errorf("unsupported screendump format %q", format)
+	}
+	return ppmSize(bufio.NewReader(f))
+}
+
 // decodePPM reads a binary PPM (P6, maxval ≤ 255), the format QEMU's
 // screendump writes when no format is given.
 func decodePPM(r *bufio.Reader) (image.Image, error) {

@@ -168,6 +168,48 @@ func TestKeymapCapturePreservesPhysicalCtrl(t *testing.T) {
 	}
 }
 
+func TestKeymapHostShortcutCapture(t *testing.T) {
+	rule := KeymapRule{VMName: "vm", CarrierReady: true, Bindings: map[string]string{
+		"lwin": "lcmd", "rwin": "rcmd", "lalt": "lopt", "ralt": "ropt",
+	}}
+	optionDown := EmittedKey{VK: 0x83, Scan: 0x6B}
+	optionUp := EmittedKey{VK: 0x83, Scan: 0x6B, Up: true}
+	t.Run("focus loss", func(t *testing.T) {
+		e := NewKeymapEngine([]KeymapRule{rule})
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLAlt}, "vm", true); !suppress || !slices.Equal(keys, []EmittedKey{optionDown}) {
+			t.Fatalf("Alt down in VM: suppress=%v keys=%v", suppress, keys)
+		}
+		if keys := e.ReleaseIfFocusLost(""); !slices.Equal(keys, []EmittedKey{optionUp}) {
+			t.Fatalf("Alt carrier on focus loss: %v", keys)
+		}
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLAlt, Up: true}, "", false); !suppress || len(keys) != 0 {
+			t.Fatalf("release of captured Alt: suppress=%v keys=%v", suppress, keys)
+		}
+		for _, up := range []bool{false, true} {
+			if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLAlt, Up: up}, "", false); suppress || len(keys) != 0 {
+				t.Fatalf("Alt outside VM (up=%v): suppress=%v keys=%v", up, suppress, keys)
+			}
+		}
+	})
+	t.Run("release capture chord", func(t *testing.T) {
+		e := NewKeymapEngine([]KeymapRule{rule})
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLCtrl}, "vm", true); suppress || len(keys) != 0 {
+			t.Fatalf("Ctrl down: suppress=%v keys=%v", suppress, keys)
+		}
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLAlt}, "vm", true); !suppress || !slices.Equal(keys, []EmittedKey{optionDown}) {
+			t.Fatalf("Alt down: suppress=%v keys=%v", suppress, keys)
+		}
+		physicalAlt := EmittedKey{VK: vkLAlt, Scan: 0x38}
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLWin}, "vm", true); suppress || !slices.Equal(keys, []EmittedKey{optionUp, physicalAlt}) {
+			t.Fatalf("Ctrl+Alt+Win: suppress=%v keys=%v", suppress, keys)
+		}
+		physicalAlt.Up = true
+		if suppress, keys := e.ProcessEvent(KeyEvent{VK: vkLAlt, Up: true}, "vm", true); !suppress || !slices.Equal(keys, []EmittedKey{physicalAlt}) {
+			t.Fatalf("restored Alt up: suppress=%v keys=%v", suppress, keys)
+		}
+	})
+}
+
 func TestKeymapWinLPassesOrdinaryKey(t *testing.T) {
 	for _, modifier := range []uint32{0, 0xA0, vkLAlt, vkLCtrl} {
 		e := NewKeymapEngine([]KeymapRule{{VMName: "vm", CarrierReady: true, Bindings: map[string]string{"lwin": "lcmd"}}})

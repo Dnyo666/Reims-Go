@@ -50,6 +50,8 @@ TMP_DIR=.
 INJECT_LOCK=./injecting
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+DROP_EVENTS_PID=""
+CLIPBOARD_PID=""
 keymap_applied=true
 tick=0
 : > "$INJECT_LOCK"
@@ -67,6 +69,8 @@ await_file() {
         sleep 0.05
     done
 }
+stop_window_reporter() { :; }
+sync_window_reporter() { :; }
 apply_hidutil_carrier() { printf '%s\n' "$1" >> parent-cleanup; }
 
 # Model a completed child that still answers kill -0 until wait.
@@ -92,21 +96,25 @@ sync_files() {
 const fileSyncControlExercise = `
 REIMS_HOST_URL=http://stub
 REIMS_TOKEN=token
-clip_enabled=1
 mount_mode=sync
 : > "$FILE_SYNC_DONE"
 load_conf() { :; }
 ensure_webdav_mount() {
     if [ "$tick" -eq 15 ]; then mount_mode=webdav; fi
 }
+ensure_drop_webdav_mount() { :; }
 curl() { printf '%s\n' '{"shared_folders_count":2}'; }
 sync_keymap_carrier() { printf '%s keymap\n' "$tick" >> config; }
 sync_drive_mounts() { printf '%s drives\n' "$tick" >> config; }
 sync_folder_mounts() { printf '%s folders=%s\n' "$tick" "$1" >> config; }
 sync_timezone() { :; }
 report_status() { printf '%s\n' "$tick" >> status; }
-sync_clipboard() {
-    printf '%s\n' "$tick" >> clipboard
+# The loop sleeps at the end of each iteration, after advancing tick.
+sleep() {
+    if [ "$1" != 2 ]; then
+        command sleep "$@"
+        return
+    fi
     case "$tick" in
         1)
             first_pid=$FILE_SYNC_PID
@@ -114,11 +122,10 @@ sync_clipboard() {
             await_file ready-0
             [ ! -f "$FILE_SYNC_DONE" ] || fail "worker started with a stale completion marker"
             ;;
-        10)
+        11)
             check "$FILE_SYNC_PID" "$first_pid" "only one worker ran while the first was blocked"
             check "$(cat started)" 0 "fallback runs before the gate opens"
             check "$(cat status)" "$(printf '0\n5\n10')" "status ticks while the worker is blocked"
-            check "$(cat clipboard)" "$(printf '%s\n' 0 1 2 3 4 5 6 7 8 9 10)" "clipboard ticks while the worker is blocked"
             check "$(cat config)" "$(printf '%s\n' '0 keymap' '0 drives' '0 folders=2' \
                 '5 keymap' '5 drives' '5 folders=2' '10 keymap' '10 drives' '10 folders=2')" "host config order"
             : > release-0
@@ -126,7 +133,7 @@ sync_clipboard() {
             [ ! -s parent-cleanup ] && [ -f "$INJECT_LOCK" ] || fail "worker ran parent cleanup"
             [ ! -f "$TMP_DIR/sync-download.part" ] || fail "worker left a partial download"
             ;;
-        11)
+        12)
             check "$FILE_SYNC_PID" "" "first worker PID after reaping"
             check "$(cat reaped)" "$first_pid" "first worker was waited on"
             ;;
@@ -136,7 +143,7 @@ sync_clipboard() {
             await_file ready-12
             check "$(cat started)" "$(printf '0\n12')" "fallback restarted after reaping"
             ;;
-        15)
+        16)
             check "$mount_mode" webdav "the mount recovered during the second sync"
             check "$FILE_SYNC_PID" "$second_pid" "second worker was still running at the mode switch"
             : > release-12

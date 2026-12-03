@@ -33,7 +33,7 @@ func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) e
 	return nil
 }
 
-func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
 	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
 		return err
@@ -45,6 +45,12 @@ func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string) er
 		return err
 	}
 	ref := vm.Ref()
+	if viaWindow && windowHandoffWorks {
+		return runInWindow(ctx, cfg, ref.DriverID, ref.Name, true)
+	}
+	if err := requireDirectNetwork(vm); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "Resuming %s...\n", ref.Name)
 	startAt := time.Now()
 	if _, err := svc.Resume(ctx, ref, nil, os.Stdout, os.Stderr); err != nil {

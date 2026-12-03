@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -185,6 +186,8 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // produce duplicate QEMU device IDs on upgrade.
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripPacketBridgeArgs(s)
+	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
@@ -211,6 +214,13 @@ func (a *App) startVMLegacy(name string) error {
 		return err
 	}
 	curDetail, _ := c.Show(context.Background(), name)
+	releaseNet, err := a.prepareManagedVMNetwork(context.Background(), name, false)
+	if err != nil {
+		return err
+	}
+	if releaseNet != nil {
+		defer releaseNet()
+	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
 		a.emitVMLog(name, "Start refused: "+err.Error())
 		return err
@@ -282,11 +292,17 @@ func (a *App) startVMLegacy(name string) error {
 			}
 		}
 	} else {
+		if err := a.reconcileLegacyBridgeArgs(context.Background(), c, &curDetail); err != nil {
+			return err
+		}
 		a.syncGuestTools(c, name, &curDetail, a.vmDeleteEpoch(name))
 		if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
 			if env := a.inputBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name)); len(env) > 0 {
 				c.Env = append(c.Env, env...)
 			}
+		}
+		if prep.Runtime.Manifest.HasCapability("window-file-drop") {
+			c.Env = append(c.Env, a.dropBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name))...)
 		}
 		prep.Prepare(context.Background(), name, rep, &curDetail)
 		if rep.NeedsColdRebootWorkaround {
@@ -367,6 +383,56 @@ func (a *App) startVMLegacy(name string) error {
 	return nil
 }
 
+// 备用启动同样记录参数归属，停用扩展时可精确移除桥接片段。
+func (a *App) reconcileLegacyBridgeArgs(ctx context.Context, c networkControlClient, detail *reims.VMDetail) error {
+	ledger, err := plugin.LoadArgLedger(detail.Directory)
+	if err != nil {
+		return err
+	}
+	intent := plugin.StartIntent{PluginID: builtin.IDNpcapBridge, ClearKeys: []string{"bridge-network", "npcap-bridge"}}
+	if detail.NetworkMode == "bridge" {
+		record, err := reims.ReadNetworkRecord(detail.Directory)
+		if err != nil {
+			return err
+		}
+		if record.Corrupt {
+			return networkmsg.Error("record_invalid", nil)
+		}
+		if record.Pending {
+			return networkmsg.Error("packet_pending", nil)
+		}
+		mac, err := resolveVMNetworkMAC(ctx, c, *detail)
+		if err != nil {
+			return err
+		}
+		sockPath := record.SocketPath
+		if sockPath == "" {
+			sockPath = reims.VMUnixSocketPath(detail.Directory, a.tempDir(), detail.Name, "bridge.sock")
+		}
+		tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
+		if err != nil {
+			return err
+		}
+		intent.Args = []plugin.ArgFragment{{PluginID: builtin.IDNpcapBridge, Key: "bridge-network", Tokens: tokens, Builtin: true, Priority: 78}}
+	}
+	// 先剥除旧版未登记的主通道；管理网卡和用户参数保持各自归属。
+	extra := reims.StripPacketBridgeArgs(detail.ExtraArgs)
+	result := plugin.ReconcileStartIntents(extra, ledger, nil, []plugin.StartIntent{intent})
+	for _, warning := range result.Warnings {
+		a.emitVMLog(detail.Name, warning)
+	}
+	if result.ExtraArgs != detail.ExtraArgs {
+		if err := c.Set(ctx, reims.SetOpts{Name: detail.Name, ExtraArgs: &result.ExtraArgs}, io.Discard, io.Discard); err != nil {
+			return networkmsg.Error("config_save", err)
+		}
+	}
+	if err := plugin.SaveArgLedger(detail.Directory, ledger); err != nil {
+		return err
+	}
+	detail.ExtraArgs = result.ExtraArgs
+	return nil
+}
+
 func (a *App) stopVMLegacy(name string, force bool) error {
 	return a.stopVMLegacyCtx(context.Background(), name, force)
 }
@@ -376,6 +442,16 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 	if err != nil {
 		return err
 	}
+	detail, err := c.Show(ctx, name)
+	if err != nil {
+		return err
+	}
+	return a.withComputerUseVM(ctx, detail.Directory, func(operationCtx context.Context) error {
+		return a.stopVMLegacyLocked(operationCtx, name, force, c)
+	})
+}
+
+func (a *App) stopVMLegacyLocked(ctx context.Context, name string, force bool, c *reims.Client) error {
 	a.cancelRebootWatcher(name)
 	stopVMMonitor(name)
 	a.mu.Lock()
@@ -383,7 +459,7 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 	a.transitions[vmKey(name)] = "stopping"
 	a.mu.Unlock()
 	if mgr != nil {
-		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMBeforeStop, plugin.VMEventPayload{
+		mgr.Registry().Hooks().DispatchBeforeStop(ctx, plugin.VMEventPayload{
 			VMName:   name,
 			DriverID: builtin.IDDriverReimsMacOS,
 		})
@@ -392,6 +468,7 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	a.emitVMLog(name, fmt.Sprintf("Stopping %s (force=%v)...", name, force))
+	var err error
 	if force {
 		err = c.StopForce(ctx, name, w, w)
 	} else {
@@ -404,6 +481,7 @@ func (a *App) stopVMLegacyCtx(ctx context.Context, name string, force bool) erro
 		a.emitVMLog(name, "Stop error: "+err.Error())
 		return err
 	}
+	a.stopPacketBridge(name)
 	a.mu.Lock()
 	delete(a.pendingChanges, vmKey(name))
 	a.mu.Unlock()
@@ -422,12 +500,23 @@ func (a *App) RestartVM(name string) error { return a.RestartVMWithDriver("", na
 
 // restartMacOSVM restarts a built-in macOS VM, waiting for the old QEMU
 // process and its committed memory to go away before starting again.
-func (a *App) restartMacOSVM(name string) (stopped bool, err error) {
-	oldPID := a.cachedVMPID(name)
-	if err := a.StopVMWithDriver(driver.BuiltinReimsMacOSDriverID, name, false); err != nil {
+func (a *App) restartMacOSVM(ctx context.Context, name string) (stopped bool, err error) {
+	vm, err := a.resolveVMInfo(driver.BuiltinReimsMacOSDriverID, name)
+	if err != nil {
 		return false, err
 	}
-	ctx := a.baseCtx()
+	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		stopped, err = a.restartMacOSVMLocked(operationCtx, name)
+		return err
+	})
+	return stopped, err
+}
+
+func (a *App) restartMacOSVMLocked(ctx context.Context, name string) (stopped bool, err error) {
+	oldPID := a.cachedVMPID(name)
+	if err := a.stopVMWithDriverCtx(ctx, driver.BuiltinReimsMacOSDriverID, name, false); err != nil {
+		return false, err
+	}
 	a.waitForVMProcessExit(ctx, oldPID, vmExitWaitTimeout)
 	if c, err := a.client(); err == nil {
 		a.waitForCommitMemoryReclaim(ctx, c, name, "Restart")
@@ -435,7 +524,21 @@ func (a *App) restartMacOSVM(name string) (stopped bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	return true, a.StartVMWithDriver(driver.BuiltinReimsMacOSDriverID, name)
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	a.mu.Unlock()
+	if svc == nil {
+		vm, resolveErr := a.resolveVMInfo(driver.BuiltinReimsMacOSDriverID, name)
+		if resolveErr != nil {
+			return true, resolveErr
+		}
+		return true, a.startResolvedVMLocked(ctx, nil, vm)
+	}
+	_, vm, err := svc.Resolve(ctx, driver.BuiltinReimsMacOSDriverID, name)
+	if err != nil {
+		return true, err
+	}
+	return true, a.startResolvedVMLocked(ctx, svc, vm)
 }
 
 func (a *App) ejectInstallerLegacy(name string) error {
@@ -443,9 +546,15 @@ func (a *App) ejectInstallerLegacy(name string) error {
 	if err != nil {
 		return err
 	}
+	detail, err := c.Show(context.Background(), name)
+	if err != nil {
+		return err
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	a.emitVMLog(name, "Ejecting installer from "+name+"...")
-	if err := c.Eject(context.Background(), name, w, w); err != nil {
+	if err := a.withComputerUseVM(context.Background(), detail.Directory, func(ctx context.Context) error {
+		return c.Eject(ctx, name, w, w)
+	}); err != nil {
 		a.emitVMLog(name, "Eject error: "+err.Error())
 		return err
 	}
@@ -459,11 +568,21 @@ func (a *App) deleteVMLegacy(name string, keepFiles bool) error {
 	if err != nil {
 		return err
 	}
+	detail, err := c.Show(context.Background(), name)
+	if err != nil {
+		return err
+	}
+	return a.withComputerUseVM(context.Background(), detail.Directory, func(ctx context.Context) error {
+		return a.deleteVMLegacyLocked(ctx, name, keepFiles, c)
+	})
+}
+
+func (a *App) deleteVMLegacyLocked(ctx context.Context, name string, keepFiles bool, c *reims.Client) error {
 	a.cancelRebootWatcher(name)
 	stopVMMonitor(name)
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	a.emitVMLog(name, fmt.Sprintf("Deleting VM %s (keepFiles=%v)...", name, keepFiles))
-	if err := c.Delete(context.Background(), name, keepFiles, w, w); err != nil {
+	if err := c.Delete(ctx, name, keepFiles, w, w); err != nil {
 		a.emitVMLog(name, "Delete error: "+err.Error())
 		return err
 	}

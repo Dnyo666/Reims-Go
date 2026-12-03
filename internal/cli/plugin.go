@@ -42,6 +42,9 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	}
 	cb := builtin.HostCallbacks{
 		GetConfig: func() config.Config { return *cfg },
+		PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
+			return nil, checkDirectMacOSNetwork(ctx, cfg, name)
+		},
 		Log: func(source, line string) {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
 		},
@@ -77,10 +80,12 @@ func openCLIMarketClient(cfg *config.Config) *plugin.MarketClient {
 
 func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go plugin <list|search|install|update|pack|link|enable|disable|remove|info|doctor|locale|run>")
+		return fmt.Errorf("usage: reims-go plugin <list|search|install|update|pack|link|enable|disable|remove|info|doctor|locale|run|connect>")
 	}
 	ctx := context.Background()
 	switch args[0] {
+	case "connect":
+		return pluginConnect(args[1:], cfg.DataRoot)
 	case "search":
 		fs := flag.NewFlagSet("plugin search", flag.ContinueOnError)
 		kind := fs.String("kind", "", "Filter by plugin kind (theme, locale, driver, tool, template, runtime)")

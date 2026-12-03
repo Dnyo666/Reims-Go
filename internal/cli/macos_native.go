@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -17,11 +18,39 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
+
+func requireDirectNetwork(vm driver.VMInfo) error {
+	if vm.Ref().DriverID != driver.BuiltinReimsMacOSDriverID {
+		return nil
+	}
+	mode, _ := vm.DriverData["network_mode"].(string)
+	extra, _ := vm.DriverData["extra_args"].(string)
+	if mode == "bridge" || reims.PacketBridgeSocket(extra) != "" || reims.PacketBridgePort(extra) > 0 {
+		return networkmsg.Error("cli_managed_required", nil)
+	}
+	return nil
+}
+
+// checkDirectMacOSNetwork 由驱动在持有操作锁时再次检查，避免配置在解析后被切换。
+func checkDirectMacOSNetwork(ctx context.Context, cfg *config.Config, name string) error {
+	prep, err := startprep.New(*cfg, nil)
+	if err != nil {
+		return err
+	}
+	d, err := prep.Client.Show(ctx, name)
+	if err != nil {
+		return err
+	}
+	if d.NetworkMode == "bridge" || reims.PacketBridgeSocket(d.ExtraArgs) != "" || reims.PacketBridgePort(d.ExtraArgs) > 0 {
+		return networkmsg.Error("cli_managed_required", nil)
+	}
+	return nil
+}
 
 func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {
 	st, err := plugin.NewStateStore(plugin.NewPluginsLayout(cfg.DataRoot).Root).Load()
@@ -124,7 +153,7 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 	if err != nil {
 		return err
 	}
-	n, err := qmp.TypeIntoVM(ctx, detail.Directory, text, nil)
+	n, err := console.NewManager().TypeText(ctx, detail.Directory, text, nil)
 	if err != nil {
 		return err
 	}

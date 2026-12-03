@@ -9,6 +9,12 @@ on:
       tag:
         description: "Release tag to build & publish (e.g. v0.2.9 or v0.2.9-alpha.1)"
         required: true
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing release tag to build & publish"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -22,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+          ref: ${{ inputs.tag || '' }}
           fetch-depth: 0
 
       - uses: actions/setup-go@v5
@@ -40,10 +46,14 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Resolve version tag and channel
+        env:
+          # Set for manual runs and for calls from the daily alpha workflow; empty for tag pushes.
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:REF_NAME }
           $tag = $tag.Trim()
           if ($tag -match '^v[0-9]+\.[0-9]+\.[0-9]+$') {
             $channel = 'stable'
@@ -57,28 +67,11 @@ jobs:
           Write-Host "Resolved tag=$tag channel=$channel"
 
       - name: Generate release notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
           $channel = $env:RELEASE_CHANNEL
-          $runtimeTag = ''
-          $runtimeTitle = ''
-          try {
-            $rels = gh release list -R $env:GITHUB_REPOSITORY --limit 100 --json tagName,name,isPrerelease,isDraft,createdAt | ConvertFrom-Json
-            $stable = $rels |
-              Where-Object { $_.tagName -like 'runtime-*' -and -not $_.isPrerelease -and -not $_.isDraft } |
-              Sort-Object createdAt -Descending |
-              Select-Object -First 1
-            if ($stable) {
-              $runtimeTag = $stable.tagName
-              $runtimeTitle = if ($stable.name) { $stable.name } else { $stable.tagName }
-            }
-          } catch {
-            Write-Warning "Could not query latest stable runtime release: $_"
-          }
           New-Item -ItemType Directory -Force -Path .debug/runs/release | Out-Null
           $notesFile = Join-Path $PWD ".debug/runs/release/release-notes-$tag.md"
           & ./scripts/build-release-notes.ps1 `
@@ -86,8 +79,7 @@ jobs:
             -Channel $channel `
             -ChangelogPath 'CHANGELOG.md' `
             -Repo $env:GITHUB_REPOSITORY `
-            -StableRuntimeTag $runtimeTag `
-            -StableRuntimeTitle $runtimeTitle `
+            -DiscoverStableRuntime `
             -OutFile $notesFile
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated $channel release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $tag"

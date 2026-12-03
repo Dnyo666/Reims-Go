@@ -2,7 +2,9 @@ package qmp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -107,6 +109,32 @@ func sendKeys(q Executor, down bool, keys ...string) error {
 	return q.Execute("input-send-event", map[string]any{"events": events})
 }
 
+// SendKey sends one QKeyCode transition. Callers pair a press with a release.
+func SendKey(q Executor, key string, down bool) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	return sendKeys(q, down, key)
+}
+
+// ReleaseInputs clears held keys and pointer buttons in one QMP input report.
+func ReleaseInputs(q Executor, keys, buttons []string) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	if len(keys)+len(buttons) == 0 {
+		return nil
+	}
+	events := make([]map[string]any, 0, len(keys)+len(buttons))
+	for _, key := range keys {
+		events = append(events, keyEvent(key, false))
+	}
+	for _, button := range buttons {
+		events = append(events, mouseButtonEvent(button, false))
+	}
+	return q.Execute("input-send-event", map[string]any{"events": events})
+}
+
 // TypeStrokes presses and releases each key in turn, holding it for hold and
 // waiting gap before the next, so the guest's USB keyboard queue never fills.
 // On any error or cancel it releases Shift so no modifier is left held down.
@@ -204,6 +232,97 @@ func SendPasteShortcut(ctx context.Context, vmDir string) error {
 	}
 	defer q.Close()
 	return PressCombo(ctx, q, 25*time.Millisecond, "v", "meta_l")
+}
+
+func absEvent(axis string, value int) map[string]any {
+	return map[string]any{"type": "abs", "data": map[string]any{"axis": axis, "value": value}}
+}
+
+func btnEvent(button string, down bool) map[string]any {
+	return map[string]any{"type": "btn", "data": map[string]any{"down": down, "button": button}}
+}
+
+func clampAbsCoord(norm float64) int {
+	switch {
+	case math.IsNaN(norm), math.IsInf(norm, 0), norm <= 0:
+		return 0
+	case norm >= 1:
+		return 32767
+	default:
+		return int(math.Round(norm * 32767))
+	}
+}
+
+// ClickAndPaste clicks at normalized absolute coordinates and presses Command+V.
+func ClickAndPaste(ctx context.Context, q Executor, normX, normY float64, clickHold, focusWait, keyHold time.Duration) error {
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, false, 0, clickHold, focusWait, keyHold, "")
+}
+
+// ClickAndPasteWithActivate optionally activates the window before clicking the paste target.
+func ClickAndPasteWithActivate(ctx context.Context, q Executor, normX, normY float64, activateClick bool, activateGap, clickHold, focusWait, keyHold time.Duration, commandKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := q.Execute("input-send-event", map[string]any{"events": []map[string]any{
+		absEvent("x", clampAbsCoord(normX)), absEvent("y", clampAbsCoord(normY)),
+	}}); err != nil {
+		return err
+	}
+	sleep(ctx, 15*time.Millisecond)
+	if activateClick {
+		if err := leftClick(ctx, q, clickHold); err != nil {
+			return err
+		}
+		sleep(ctx, activateGap)
+	}
+	if err := leftClick(ctx, q, clickHold); err != nil {
+		return err
+	}
+	sleep(ctx, focusWait)
+	if commandKey == "" {
+		commandKey = "meta_l"
+	}
+	return PressCombo(ctx, q, keyHold, "v", commandKey)
+}
+
+func leftClick(ctx context.Context, q Executor, clickHold time.Duration) error {
+	send := func(events ...map[string]any) error {
+		return q.Execute("input-send-event", map[string]any{"events": events})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(btnEvent("left", true)); err != nil {
+		return err
+	}
+	btnDown := true
+	defer func() {
+		if btnDown {
+			_ = send(btnEvent("left", false))
+		}
+	}()
+	sleep(ctx, clickHold)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(btnEvent("left", false)); err != nil {
+		return err
+	}
+	btnDown = false
+	return nil
+}
+
+// SendAbsoluteClickAndPaste clicks and pastes through the VM's QMP socket.
+func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error {
+	q, err := Dial(ctx, "unix", SocketPath(vmDir))
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	if focusWait <= 0 {
+		focusWait = 120 * time.Millisecond
+	}
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, focusWait, 25*time.Millisecond, commandKey)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns

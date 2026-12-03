@@ -113,3 +113,43 @@ func TestFirstRunNeedsItsOwnLocationFile(t *testing.T) {
 		t.Fatalf("normal launch: %v", err)
 	}
 }
+
+func TestHypervisorSwitchDefaultsOffAndRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "reims-go.json")
+
+	def := Default()
+	def.DataRoot = dir
+	if def.EnableHypervisorSwitch {
+		t.Fatalf("Default().EnableHypervisorSwitch must be false by default")
+	}
+	if err := Save(path, def); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) == "" || filepath.Base(path) != "reims-go.json" {
+		t.Fatalf("unexpected saved config: %q", string(raw))
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.EnableHypervisorSwitch {
+		t.Fatalf("loaded default config must keep EnableHypervisorSwitch=false")
+	}
+
+	loaded.EnableHypervisorSwitch = true
+	if err := Save(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.EnableHypervisorSwitch {
+		t.Fatalf("expected EnableHypervisorSwitch=true after opting in")
+	}
+}

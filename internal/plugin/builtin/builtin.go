@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -30,12 +33,16 @@ const (
 	IDGuestTools       = "builtin.bridge.guest-tools"
 	IDClipboard        = "builtin.bridge.clipboard"
 	IDInput            = "builtin.input"
+	IDNpcapBridge      = "builtin.network.npcap"
+	IDComputerUse      = "builtin.computer-use"
 )
 
 // Service names provided by builtin extensions.
 const (
 	ServiceGuestToolsTransport = "guest-tools.transport"
 	ServiceHostInput           = "host.input"
+	ServiceNpcapBridge         = "network.npcap"
+	ServiceComputerUse         = "computer-use.console"
 )
 
 // HostCallbacks connects builtin extensions to host runtime services without
@@ -51,8 +58,13 @@ type HostCallbacks struct {
 	CancelColdReboot          func(vmName string)
 	GuestToolsImg             func(vmName string) string
 	BuildGuestToolsImage      func(vmName, vmDir string) error
-	OnInstallGuidesChanged    func()
-	SyncInstallGuides         func()
+	OpenAppWindow             func(context.Context, *appwindow.Sessions, *guesttools.Server, ComputerUseService, string) error
+	PrepareVMNetwork          func(context.Context, string, bool) (func(), error)
+	// 返回取消并等待本次恢复任务结束的清理函数，由插件 scope 先于通道释放执行。
+	RestorePacketBridges   func(context.Context) func()
+	StopPacketBridges      func()
+	OnInstallGuidesChanged func()
+	SyncInstallGuides      func()
 	// GetSetting returns a saved plugin setting value (empty vmName = app scope).
 	GetSetting func(pluginID, vmName, key string) (any, bool)
 }
@@ -69,7 +81,7 @@ func hasCap(caps []string, want string) bool {
 func appVersion() string {
 	v := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
 	if v == "" || v == "dev" {
-		return "0.2.11"
+		return "0.2.12"
 	}
 	return v
 }
@@ -86,6 +98,9 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 		defGuestTools(ver, cb, desiredFn),
 		defClipboard(ver, cb, desiredFn),
 		defInput(ver, cb, desiredFn),
+		defNpcapBridge(ver, cb, desiredFn),
+		defComputerUse(ver, desiredFn),
+		defAppWindow(ver, cb, desiredFn),
 		defDownloaderParallel(ver, cb, desiredFn),
 	}
 	for _, d := range defs {
@@ -163,6 +178,29 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 					}
 					gtCfg, err := cb.LoadAndRegisterGuestTools(s, port, p.VMDir, p.VMName)
 					if err == nil && gtCfg.Token != "" {
+						rec, _ := reims.ReadNetworkRecord(p.VMDir)
+						netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
+						mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
+						if mode == "bridge" && sc.Registry().IsActive(IDNpcapBridge) {
+							loc := i18n.Auto
+							if cb.GetConfig != nil {
+								loc = cb.GetConfig().Locale
+							}
+							tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
+							if argsErr != nil {
+								return nil, networkmsg.Localize(argsErr, loc)
+							}
+							intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
+						} else {
+							s.StopManagementNetwork(p.VMName)
+							intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
+						}
+						if hasCap(p.RuntimeCaps, "window-file-drop") {
+							if token := s.HostDropToken(gtCfg.DriverID, p.VMName); token != "" {
+								intent.Env["REIMS_GO_DROP_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-drop", port)
+								intent.Env["REIMS_GO_DROP_TOKEN"] = token
+							}
+						}
 						if sc.Registry().IsActive(IDInput) && hasCap(p.RuntimeCaps, "win32-unicode-input") {
 							intent.Env["REIMS_GO_INPUT_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-text", port)
 							intent.Env["REIMS_GO_INPUT_TOKEN"] = gtCfg.Token
@@ -192,6 +230,8 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
 	minMB := 1.0
 	maxMB := 16.0
+	minFileMB := float64(guesttools.MinClipboardMaxFileMB)
+	maxFileMB := float64(guesttools.MaxClipboardMaxFileMB)
 	return plugin.PluginDef{
 		Manifest: plugin.Manifest{
 			Schema:  1,
@@ -199,8 +239,8 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			Version: ver,
 			Name:    plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
 			Description: plugin.LocalizedText{
-				ZhCN: "在 Windows 和 macOS 之间同步复制的文本与截图",
-				EnUS: "Sync copied text and screenshots between Windows and macOS",
+				ZhCN: "在 Windows 和 macOS 之间同步复制的文本、截图与文件",
+				EnUS: "Sync copied text, screenshots, and files between Windows and macOS",
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
@@ -211,7 +251,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 				Title: plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
 				Group: "collaboration",
 				Scope: "vm",
-				Order: []string{"enabled", "direction", "sync_images", "max_image_mb"},
+				Order: []string{"enabled", "direction", "sync_images", "max_image_mb", "sync_files", "max_file_mb"},
 				Properties: map[string]plugin.SettingProperty{
 					"enabled": {
 						Type:    "boolean",
@@ -253,6 +293,28 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Scope:   "vm",
 						Group:   "collaboration",
 					},
+					"sync_files": {
+						Type:    "boolean",
+						Title:   plugin.LocalizedText{ZhCN: "同步剪贴板文件", EnUS: "Sync clipboard files"},
+						Default: true,
+						Effect:  "immediate",
+						Scope:   "both",
+						Group:   "collaboration",
+					},
+					"max_file_mb": {
+						Type:  "integer",
+						Title: plugin.LocalizedText{ZhCN: "文件传输上限 (MB)", EnUS: "File transfer limit (MB)"},
+						Description: plugin.LocalizedText{
+							ZhCN: "限制从 macOS 粘贴到 Windows 或共享挂载不可用时的单次传输总大小。",
+							EnUS: "Limits the total size per paste from macOS to Windows or when the shared mount is unavailable.",
+						},
+						Default: guesttools.DefaultClipboardPolicy().MaxFileBytes >> 20,
+						Minimum: &minFileMB,
+						Maximum: &maxFileMB,
+						Effect:  "immediate",
+						Scope:   "both",
+						Group:   "collaboration",
+					},
 				},
 			},
 		},
@@ -292,11 +354,12 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 					PluginID: IDClipboard,
 					Title:    "Clipboard Sync Counters",
 					Data: map[string]any{
-						"active":              stats.Active,
-						"watcher_running":     stats.WatcherRunning,
-						"host_to_guest_count": stats.HostToGuestCount,
-						"guest_to_host_count": stats.GuestToHostCount,
-						"error_count":         stats.ErrorCount,
+						"active":                            stats.Active,
+						"watcher_running":                   stats.WatcherRunning,
+						"host_to_guest_count":               stats.HostToGuestCount,
+						"host_to_guest_files_applied_count": stats.HostToGuestFilesAppliedCount,
+						"guest_to_host_count":               stats.GuestToHostCount,
+						"error_count":                       stats.ErrorCount,
 					},
 				}, nil
 			})
@@ -335,6 +398,90 @@ func defInput(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) p
 			sc.Provide(ServiceHostInput, "1.0.0", svc)
 			sc.OnDispose(func() {
 				svc.Close()
+			})
+			return nil
+		},
+	}
+}
+
+func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
+	return plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      IDNpcapBridge,
+			Version: ver,
+			Name:    plugin.LocalizedText{ZhCN: "Npcap 网络桥接", EnUS: "Npcap Network Bridge"},
+			Description: plugin.LocalizedText{
+				ZhCN: "通过 Npcap 为虚拟机提供独立物理出口桥接与运行中切换出口",
+				EnUS: "Per-VM physical uplink bridging and live uplink switching via Npcap",
+			},
+			Publisher:      "Reims-Go",
+			License:        "Apache-2.0",
+			Provides:       []plugin.ServiceProvision{{Service: ServiceNpcapBridge, Version: "1.0.0"}},
+			Permissions:    []string{"vm:intent"},
+			DefaultEnabled: true,
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: desiredFn(IDNpcapBridge, true),
+		Activate: func(ctx context.Context, sc *plugin.Scope) error {
+			sc.Provide(ServiceNpcapBridge, "1.0.0", struct{}{})
+			sc.OnDispose(func() {
+				if cb.StopPacketBridges != nil {
+					cb.StopPacketBridges()
+				}
+			})
+			if cb.RestorePacketBridges != nil {
+				// 激活请求结束不取消常驻任务；任务生命周期由本插件 scope 管理。
+				sc.OnDispose(cb.RestorePacketBridges(context.WithoutCancel(ctx)))
+			}
+			sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
+				Event:   plugin.EventVMBeforeStart,
+				Builtin: true,
+				Handler: func(_ context.Context, raw any) (any, error) {
+					p, ok := raw.(plugin.BeforeStartPayload)
+					if !ok || p.VMDir == "" || p.DriverID != IDDriverReimsMacOS {
+						return nil, nil
+					}
+					intent := plugin.StartIntent{PluginID: IDNpcapBridge}
+					rec, err := reims.ReadNetworkRecord(p.VMDir)
+					if err != nil || rec.Corrupt || rec.Pending {
+						return intent, nil
+					}
+					netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
+					mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
+					if mode != "bridge" || rec.UplinkGUID == "" {
+						intent.ClearKeys = append(intent.ClearKeys, "bridge-network", "npcap-bridge")
+						return intent, nil
+					}
+					mac, err := reims.ReadVMNetworkMAC(p.VMDir)
+					if err != nil {
+						return nil, err
+					}
+					tmpDir := ""
+					if cb.GetConfig != nil {
+						cfg := cb.GetConfig()
+						tmpDir = cfg.TempDir()
+					}
+					sockPath := rec.SocketPath
+					if sockPath == "" {
+						sockPath = reims.VMUnixSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
+					}
+					tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
+					if err != nil {
+						return nil, err
+					}
+					// 键名按字典序排在 guest-tools-network 之前，确保带固定 addr=0x3 的主网卡先于管理网卡声明，避免被抢占 PCI 3 号槽位。
+					intent.ClearKeys = append(intent.ClearKeys, "npcap-bridge")
+					intent.Args = append(intent.Args, plugin.ArgFragment{
+						PluginID: IDNpcapBridge,
+						Key:      "bridge-network",
+						Tokens:   tokens,
+						Builtin:  true,
+						Priority: 78,
+					})
+					return intent, nil
+				},
 			})
 			return nil
 		},

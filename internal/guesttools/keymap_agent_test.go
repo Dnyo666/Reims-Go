@@ -121,6 +121,7 @@ const keymapShellFixture = `set -eu
 PATH="/usr/bin:/bin:$PATH"
 CAFFEINATE_PID=
 TEXT_INPUT_PID=
+CLIPBOARD_PID=
 INJECT_LOCK=./injecting
 keymap_active=false
 keymap_applied=false

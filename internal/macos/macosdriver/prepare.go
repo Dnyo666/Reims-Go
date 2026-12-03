@@ -74,6 +74,15 @@ func (d *ReimsMacOSDriver) Start(ctx context.Context, req driver.StartRequest) (
 	if cur.State == "running" {
 		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
 	}
+	if d.opts.PrepareNetwork != nil {
+		releaseNet, err := d.opts.PrepareNetwork(ctx, ref.Name, false)
+		if err != nil {
+			return driver.StartResult{}, err
+		}
+		if releaseNet != nil {
+			defer releaseNet()
+		}
+	}
 	rep := host.Inspect(cfg.DataRoot)
 	prep, err := startprep.New(cfg, func(line string) { startLog(stdout, line) })
 	if err != nil {
@@ -296,6 +305,10 @@ func startBaseArgs(extraArgs string, managedByDesktop bool, active map[string]bo
 	if managedByDesktop || (active != nil && !active[builtin.IDGuestTools]) {
 		s = reims.StripGuestToolsArgs(s)
 	}
+	if managedByDesktop || (active != nil && !active[builtin.IDNpcapBridge]) {
+		s = reims.StripPacketBridgeArgs(s)
+	}
+	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
