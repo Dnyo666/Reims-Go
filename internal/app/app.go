@@ -153,9 +153,9 @@ type App struct {
 	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
-	fullscreenHotkey  host.FullscreenHotkeyService
-	fullscreenSyncMu  sync.Mutex
-	fullscreenTargets fullscreenHotkeyTargetCache
+	fullscreenHotkey    host.FullscreenHotkeyService
+	fullscreenSyncMu    sync.Mutex
+	fullscreenTargets   fullscreenHotkeyTargetCache
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
