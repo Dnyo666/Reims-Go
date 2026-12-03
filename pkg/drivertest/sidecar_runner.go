@@ -30,10 +30,11 @@ type SidecarConfig struct {
 	// DriverID and Capabilities are the manifest's declaration of the driver.
 	DriverID     string
 	Capabilities []string
-	// Logs and Phase say whether the driver serves `driver/logs` and
-	// `driver/phase`.
-	Logs  bool
-	Phase bool
+	// Logs, Phase and Console say whether the driver serves `driver/logs`,
+	// `driver/phase` and `driver/console.*`.
+	Logs    bool
+	Phase   bool
+	Console bool
 	// Suite configures the checks; Suite.Driver is set by RunSidecar.
 	Suite Config
 }
@@ -116,7 +117,7 @@ func startSidecar(t *testing.T, sc SidecarConfig) *sidecarHost {
 	}
 	if err := h.call(ctx, "plugin/initialize", map[string]any{
 		"pluginId": sc.PluginID, "pluginApi": "1.2.0", "uiApi": "2.1.0", "bridgeApi": "1.0.0",
-		"features": []string{"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted", "host.vm.spawn.ref", "host.vm.reportState"},
+		"features": []string{"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted", "driver.console", "host.vm.spawn.ref", "host.vm.reportState"},
 		"dataDir":  t.TempDir(),
 	}, &init); err != nil {
 		t.Fatalf("sidecar handshake: %v", err)
@@ -393,23 +394,48 @@ type sidecarSuite struct{ h *sidecarHost }
 
 func (h *sidecarHost) driver() SuiteDriver {
 	base := &sidecarSuite{h}
+	logs, phase, con := logsSuite{base}, phaseSuite{base}, consoleSuite{base}
 	switch {
+	case h.cfg.Logs && h.cfg.Phase && h.cfg.Console:
+		return struct {
+			*sidecarSuite
+			logsSuite
+			phaseSuite
+			consoleSuite
+		}{base, logs, phase, con}
 	case h.cfg.Logs && h.cfg.Phase:
 		return struct {
 			*sidecarSuite
 			logsSuite
 			phaseSuite
-		}{base, logsSuite{base}, phaseSuite{base}}
+		}{base, logs, phase}
+	case h.cfg.Logs && h.cfg.Console:
+		return struct {
+			*sidecarSuite
+			logsSuite
+			consoleSuite
+		}{base, logs, con}
+	case h.cfg.Phase && h.cfg.Console:
+		return struct {
+			*sidecarSuite
+			phaseSuite
+			consoleSuite
+		}{base, phase, con}
 	case h.cfg.Logs:
 		return struct {
 			*sidecarSuite
 			logsSuite
-		}{base, logsSuite{base}}
+		}{base, logs}
 	case h.cfg.Phase:
 		return struct {
 			*sidecarSuite
 			phaseSuite
-		}{base, phaseSuite{base}}
+		}{base, phase}
+	case h.cfg.Console:
+		return struct {
+			*sidecarSuite
+			consoleSuite
+		}{base, con}
 	}
 	return base
 }
@@ -549,4 +575,43 @@ func (p phaseSuite) Phase(_ context.Context, name string) (string, error) {
 		return PhaseNormal, nil
 	}
 	return resp.Phase, err
+}
+
+type consoleSuite struct{ s *sidecarSuite }
+
+func (c consoleSuite) ConsoleScreenshot(_ context.Context, name, path string) error {
+	if !c.s.declared(CapConsole) {
+		return errors.New("console is not declared")
+	}
+	return c.s.call("driver/console.screenshot", map[string]any{"name": name, "ref": c.s.ref(name), "path": path}, nil)
+}
+
+func (c consoleSuite) ConsolePointer(_ context.Context, name string, req ConsolePointerRequest) error {
+	if !c.s.declared(CapConsole) {
+		return errors.New("console is not declared")
+	}
+	return c.s.call("driver/console.pointer", map[string]any{
+		"name": name, "ref": c.s.ref(name),
+		"action": req.Action, "x": req.X, "y": req.Y, "width": req.Width, "height": req.Height, "button": req.Button,
+	}, nil)
+}
+
+func (c consoleSuite) ConsoleKey(_ context.Context, name, key string, modifiers []string) error {
+	if !c.s.declared(CapConsole) {
+		return errors.New("console is not declared")
+	}
+	return c.s.call("driver/console.key", map[string]any{"name": name, "ref": c.s.ref(name), "key": key, "modifiers": modifiers}, nil)
+}
+
+func (c consoleSuite) ConsoleType(_ context.Context, name, text string) (int, error) {
+	if !c.s.declared(CapConsole) {
+		return 0, errors.New("console is not declared")
+	}
+	var resp struct {
+		Characters int `json:"characters"`
+	}
+	if err := c.s.call("driver/console.type", map[string]any{"name": name, "ref": c.s.ref(name), "text": text}, &resp); err != nil {
+		return 0, err
+	}
+	return resp.Characters, nil
 }

@@ -142,6 +142,26 @@ func TestSpawnWithRefTracksVMAndStopsByRef(t *testing.T) {
 	}
 }
 
+func TestStopManagedVMProcessAllowsImmediateRespawn(t *testing.T) {
+	f := newBrokerFixture(t, "test.vmjob.plugin", "test.driver.one")
+	ref := plugin.VMRef{DriverID: "test.driver.one", Name: "fast-restart"}
+	for i := 0; i < 5; i++ {
+		if _, err := f.broker.SpawnManagedVMProcessWithRef(context.Background(), "test.vmjob.plugin", ref, f.exe,
+			[]string{"-test.run=^TestHelperVM$"}, "", f.env("sleep")); err != nil {
+			if i == 0 {
+				t.Skipf("cannot spawn a detached process in this environment: %v", err)
+			}
+			t.Fatalf("respawn iteration %d immediately after stop failed: %v", i, err)
+		}
+		if err := f.broker.StopManagedVMProcessByRef("test.vmjob.plugin", ref); err != nil {
+			t.Fatalf("StopManagedVMProcessByRef iteration %d: %v", i, err)
+		}
+		if f.broker.IsManagedVMRunning(ref.DriverID, ref.Name) {
+			t.Fatalf("iteration %d: VM still reported running right after stop returned", i)
+		}
+	}
+}
+
 func TestSpawnWithRefInfersSingleDriverAndRejectsForeignDriver(t *testing.T) {
 	f := newBrokerFixture(t, "test.vmjob.plugin", "test.driver.one")
 	if _, err := f.broker.SpawnManagedVMProcessWithRef(context.Background(), "test.vmjob.plugin",

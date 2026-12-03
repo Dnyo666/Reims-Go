@@ -515,16 +515,46 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	return pid, nil
 }
 
-// terminateManaged stops every process of a managed VM.
+// stopManagedWaitTimeout bounds how long host/vm.stop waits for the OS to reap
+// a terminated VM job (Windows TerminateJobObject finishes asynchronously).
+const stopManagedWaitTimeout = 5 * time.Second
+
+// terminateManaged stops every process of a managed VM and waits for the job
+// to drain so an immediate host/vm.isRunning or host/vm.spawn observes it gone.
 func terminateManaged(mp *ManagedProcess) error {
 	if mp == nil {
 		return nil
 	}
-	if mp.job != nil {
-		return mp.job.Terminate()
+	if mp.done != nil {
+		select {
+		case <-mp.done:
+			return nil
+		default:
+		}
 	}
-	if mp.cmd != nil && mp.cmd.Process != nil {
-		return mp.cmd.Process.Kill()
+	var err error
+	if mp.job != nil {
+		err = mp.job.Terminate()
+	} else if mp.cmd != nil && mp.cmd.Process != nil {
+		err = mp.cmd.Process.Kill()
+	}
+	if err != nil {
+		if mp.done != nil {
+			select {
+			case <-mp.done:
+				return nil
+			default:
+			}
+		}
+		return err
+	}
+	if mp.done != nil {
+		timer := time.NewTimer(stopManagedWaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-mp.done:
+		case <-timer.C:
+		}
 	}
 	return nil
 }

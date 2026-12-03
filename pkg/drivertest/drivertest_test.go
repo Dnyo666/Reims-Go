@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
@@ -292,8 +296,9 @@ func TestHelperSidecar(t *testing.T) {
 	}
 	driverID := "test.driver." + mode
 	srv := pluginsdk.New()
-	e := newFakeEngine(driverID, mode == "hosted")
-	if mode == "hosted" {
+	hosted := mode == "hosted" || mode == "hosted-console"
+	e := newFakeEngine(driverID, hosted)
+	if hosted {
 		e.onChange = func(vm VMInfo) {
 			go func() {
 				_ = srv.ReportVMState(context.Background(), pluginsdk.VMStateReport{
@@ -360,6 +365,42 @@ func TestHelperSidecar(t *testing.T) {
 	})
 	handle("driver/logs", func(nameReq, json.RawMessage) (any, error) { return map[string]any{"content": "log"}, nil })
 	handle("driver/phase", func(nameReq, json.RawMessage) (any, error) { return map[string]any{"phase": PhaseNormal}, nil })
+	handle("driver/console.screenshot", func(r nameReq, raw json.RawMessage) (any, error) {
+		if _, err := e.show(r.Name); err != nil {
+			return nil, err
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		img.SetRGBA(0, 0, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+		f, err := os.Create(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		err = png.Encode(f, img)
+		_ = f.Close()
+		return map[string]any{"format": "png", "width": 8, "height": 8}, err
+	})
+	handle("driver/console.pointer", func(r nameReq, _ json.RawMessage) (any, error) {
+		_, err := e.show(r.Name)
+		return map[string]any{"ok": true}, err
+	})
+	handle("driver/console.key", func(r nameReq, _ json.RawMessage) (any, error) {
+		_, err := e.show(r.Name)
+		return map[string]any{"ok": true}, err
+	})
+	handle("driver/console.type", func(r nameReq, raw json.RawMessage) (any, error) {
+		if _, err := e.show(r.Name); err != nil {
+			return nil, err
+		}
+		var req struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		return map[string]any{"characters": utf8.RuneCountInString(req.Text)}, nil
+	})
 	_ = srv.Serve(context.Background())
 	os.Exit(0)
 }
@@ -378,11 +419,13 @@ func TestRunSidecarAgainstHelperDrivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		mode string
-		caps []string
+		mode    string
+		caps    []string
+		console bool
 	}{
-		{"hosted", []string{CapHosted, CapSnapshot, CapCowClone, CapResize}},
-		{"process", []string{CapSnapshot}},
+		{"hosted", []string{CapHosted, CapSnapshot, CapCowClone, CapResize}, false},
+		{"process", []string{CapSnapshot}, false},
+		{"hosted-console", []string{CapHosted, CapConsole}, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			RunSidecar(t, SidecarConfig{
@@ -393,6 +436,7 @@ func TestRunSidecarAgainstHelperDrivers(t *testing.T) {
 				Capabilities: tc.caps,
 				Logs:         true,
 				Phase:        true,
+				Console:      tc.console,
 				Suite:        Config{Settle: 5 * time.Second},
 			})
 		})
