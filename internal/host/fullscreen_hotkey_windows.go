@@ -16,7 +16,12 @@ var (
 	activeFullscreenHotkey   atomic.Pointer[fullscreenHotkeyHook]
 )
 
-const wmPrioritizeFullscreenHotkey = 0x8002
+const (
+	wmPrioritizeFullscreenHotkey = 0x8002
+	fullscreenHotkeyTimerMS      = 50
+	// SDL3 may install its hook a moment after the VM window takes focus.
+	fullscreenHotkeySettleTicks = 10
+)
 
 type fullscreenHotkeyHook struct {
 	service  *FullscreenHotkeyService
@@ -26,6 +31,10 @@ type fullscreenHotkeyHook struct {
 	matcher  FullscreenHotkeyMatcher
 	physical fullscreenPhysicalModifiers
 	pending  sync.Map
+
+	foreground  uintptr
+	title       string
+	settleTicks int
 }
 
 type fullscreenHotkeyEvent struct {
@@ -72,7 +81,7 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 			h.physical.handle(vk, keymapPhysicalDown(vk), false, keymapActive && hostModifiers[vk] != "")
 		}
 	}
-	timer, _, _ := procKeymapSetTimer.Call(0, 0, 50, 0)
+	timer, _, _ := procKeymapSetTimer.Call(0, 0, fullscreenHotkeyTimerMS, 0)
 	if timer == 0 {
 		ready <- false
 		return
@@ -85,6 +94,18 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 		return
 	}
 	defer func() { procUnhookWindowsHookEx.Call(hook) }()
+	// The newest hook runs first. Key mapping and SDL3 both swallow modifiers,
+	// so this hook must sit above them to see physical keys.
+	promote := func() bool {
+		next, _, err := procSetWindowsHookExW.Call(whKeyboardLL, fullscreenHotkeyCallback(), module, 0)
+		if next == 0 {
+			log.Printf("fullscreen hotkey: SetWindowsHookExW failed while reprioritizing the keyboard hook; exiting hook loop: %v", err)
+			return false
+		}
+		procUnhookWindowsHookEx.Call(hook)
+		hook = next
+		return true
+	}
 	ready <- true
 	for {
 		result, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -93,16 +114,19 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 		}
 		switch msg.message {
 		case wmTimer:
-			h.reconcilePhysical()
-		case wmPrioritizeFullscreenHotkey:
-			// The newest hook runs first. See physical keys before key mapping can swallow them.
-			next, _, err := procSetWindowsHookExW.Call(whKeyboardLL, fullscreenHotkeyCallback(), module, 0)
-			if next == 0 {
-				log.Printf("fullscreen hotkey: SetWindowsHookExW failed while reprioritizing the keyboard hook; exiting hook loop: %v", err)
+			if !keymapInputDesktopAccessible() {
+				h.resetKeys()
+				continue
+			}
+			window, title := h.foregroundVMWindow()
+			h.reconcilePhysical(window != 0)
+			if h.needsPromotion(window, title) && !promote() {
 				return
 			}
-			procUnhookWindowsHookEx.Call(hook)
-			hook = next
+		case wmPrioritizeFullscreenHotkey:
+			if !promote() {
+				return
+			}
 		}
 	}
 }
@@ -183,17 +207,52 @@ func (h *fullscreenHotkeyHook) resetKeys() {
 	h.physical = fullscreenPhysicalModifiers{}
 }
 
-func (h *fullscreenHotkeyHook) reconcilePhysical() {
-	if !keymapInputDesktopAccessible() {
-		h.resetKeys()
-		return
+// foregroundVMWindow returns the focused window and its title when it belongs to a target VM.
+func (h *fullscreenHotkeyHook) foregroundVMWindow() (uintptr, string) {
+	settings := h.service.settings.Load()
+	if settings == nil {
+		return 0, ""
 	}
+	window, _, _ := procGetForegroundWindow.Call()
+	if _, found := settings.targets[windowPID(window)]; !found {
+		return 0, ""
+	}
+	var title [256]uint16
+	n, _, _ := procKeymapGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+	return window, syscall.UTF16ToString(title[:n])
+}
+
+// needsPromotion reports when SDL3 may have put its keyboard hook above this
+// one. It does so when a VM window takes focus, and again when the window
+// recaptures the keyboard, which also changes the title.
+func (h *fullscreenHotkeyHook) needsPromotion(window uintptr, title string) bool {
+	if window != h.foreground || title != h.title {
+		h.foreground, h.title = window, title
+		h.settleTicks = 0
+		if window != 0 {
+			h.settleTicks = fullscreenHotkeySettleTicks
+		}
+		return window != 0
+	}
+	if h.settleTicks == 0 {
+		return false
+	}
+	h.settleTicks--
+	return h.settleTicks == 0
+}
+
+func (h *fullscreenHotkeyHook) reconcilePhysical(vmForeground bool) {
 	if h.matcher.suppressedVK != 0 {
 		// A swallowed down does not update GetAsyncKeyState.
 		return
 	}
 	if h.matcher.down && !keymapPhysicalDown(h.matcher.Hotkey.VK) {
 		h.matcher.Reset()
+	}
+	if vmForeground {
+		// SDL3 swallows modifiers in a VM window, so GetAsyncKeyState reports
+		// held keys as released there.
+		return
 	}
 	for i, vk := range fullscreenModifierVKs {
 		if h.physical.down[i] && h.physical.asyncReliable[i] && !keymapPhysicalDown(vk) {

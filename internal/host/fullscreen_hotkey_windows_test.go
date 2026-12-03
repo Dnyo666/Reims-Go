@@ -45,3 +45,46 @@ func TestFullscreenHotkeyResetClearsPhysicalAndSuppressedKeys(t *testing.T) {
 		t.Fatalf("release after reset = (%t, %t)", consume, trigger)
 	}
 }
+
+func TestFullscreenHotkeyKeepsSwallowedModifiersInVM(t *testing.T) {
+	hotkey, _, _ := ParseFullscreenHotkey(DefaultFullscreenHotkey)
+	h := fullscreenHotkeyHook{matcher: FullscreenHotkeyMatcher{Hotkey: hotkey}}
+	// No key is physically held here, which matches a modifier swallowed by SDL3.
+	h.physical.handle(vkRCtrl, true, false, false)
+	h.reconcilePhysical(true)
+	if !h.physical.mods().Ctrl {
+		t.Fatal("held Ctrl was dropped while the VM window was focused")
+	}
+	h.reconcilePhysical(false)
+	if h.physical.mods().Ctrl {
+		t.Fatal("stale Ctrl survived after the VM window lost focus")
+	}
+}
+
+func TestFullscreenHotkeyPromotesOnFocusAndRecapture(t *testing.T) {
+	var h fullscreenHotkeyHook
+	if h.needsPromotion(0, "") {
+		t.Fatal("promoted without a VM window")
+	}
+	if !h.needsPromotion(1, "mac") {
+		t.Fatal("focusing a VM window did not promote the hook")
+	}
+	settled := 0
+	for range fullscreenHotkeySettleTicks * 2 {
+		if h.needsPromotion(1, "mac") {
+			settled++
+		}
+	}
+	if settled != 1 {
+		t.Fatalf("settled promotions = %d, want 1", settled)
+	}
+	if !h.needsPromotion(1, "mac (captured)") {
+		t.Fatal("recapturing the keyboard did not promote the hook")
+	}
+	if h.needsPromotion(0, "") {
+		t.Fatal("promoted after the VM window lost focus")
+	}
+	if !h.needsPromotion(1, "mac (captured)") {
+		t.Fatal("refocusing the VM window did not promote the hook")
+	}
+}
