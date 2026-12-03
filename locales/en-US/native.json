@@ -312,6 +312,7 @@
   "err.computer_use.restore_confirmation": "Confirm in Reims-Go before restoring a snapshot for VM {name}",
   "err.fullscreen_vmware_svga": "Press Ctrl+Alt+F in the QEMU window for {name} to toggle full screen",
   "err.app_window_unavailable": "Separate app windows require a macOS VM running on Windows",
+  "err.app_window_disabled": "Enable macOS App Windows under Plugins and try again",
   "err.app_window_guest_tools": "Connect Guest Tools in {name} and try again",
   "err.app_window_guest_tools_update": "Update Guest Tools in {name} and try again",
   "err.app_window_open": "Close the current separate app window first",

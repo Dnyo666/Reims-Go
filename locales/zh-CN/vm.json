@@ -10,8 +10,6 @@
   "failFullscreen": "无法切换全屏",
   "showInstallGuide": "显示安装引导",
   "copyScreenshot": "截屏并复制",
-  "openAppWindow": "打开独立应用窗口",
-  "failOpenAppWindow": "无法打开独立应用窗口",
   "toastScreenshotCopied": "已复制虚拟机画面",
   "failFocus": "无法定位虚拟机窗口",
   "failScreenshot": "截屏失败",

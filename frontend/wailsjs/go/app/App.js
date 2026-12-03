@@ -406,10 +406,6 @@ export function ListSnapshotsWithDriver(arg1, arg2) {
   return window['go']['app']['App']['ListSnapshotsWithDriver'](arg1, arg2);
 }
 
-export function OpenAppWindow(arg1, arg2) {
-  return window['go']['app']['App']['OpenAppWindow'](arg1, arg2);
-}
-
 export function OpenProcessorScheduling() {
   return window['go']['app']['App']['OpenProcessorScheduling']();
 }

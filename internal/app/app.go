@@ -111,8 +111,7 @@ type App struct {
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
 	guestToolsConfigLocks sync.Map
-	appWindow             *appWindowRun
-	appWindowClosing      bool
+	appWindowGate         sync.Mutex
 	vmDeleteEpochs        map[string]uint64
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
 	imeBridge             *host.IMEBridge
@@ -271,7 +270,6 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	a.stopAppWindow()
 	a.closePacketBridges()
 	if a.stopPoll != nil {
 		a.stopPoll()
