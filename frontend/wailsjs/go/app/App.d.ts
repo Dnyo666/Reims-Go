@@ -118,6 +118,8 @@ export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 
 export function GetDefenderExclusionCommand():Promise<string>;
 
+export function GetFullscreenHotkey():Promise<app.FullscreenHotkeyStatus>;
+
 export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSStatus>;
 
 export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
@@ -299,6 +301,8 @@ export function SetAutoPinPCores(arg1:boolean):Promise<void>;
 export function SetDataRoot(arg1:string):Promise<void>;
 
 export function SetEnableHypervisorSwitch(arg1:boolean):Promise<void>;
+
+export function SetFullscreenHotkey(arg1:app.FullscreenHotkeyConfig):Promise<app.FullscreenHotkeyStatus>;
 
 export function SetGuestPreventSleep(arg1:string,arg2:boolean):Promise<void>;
 

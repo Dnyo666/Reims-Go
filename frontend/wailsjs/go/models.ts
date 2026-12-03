@@ -170,6 +170,38 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class FullscreenHotkeyConfig {
+	    enabled: boolean;
+	    hotkey: string;
+
+	    static createFrom(source: any = {}) {
+	        return new FullscreenHotkeyConfig(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.hotkey = source["hotkey"];
+	    }
+	}
+	export class FullscreenHotkeyStatus {
+	    enabled: boolean;
+	    hotkey: string;
+	    default_hotkey: string;
+	    hook_active: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new FullscreenHotkeyStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.hotkey = source["hotkey"];
+	        this.default_hotkey = source["default_hotkey"];
+	        this.hook_active = source["hook_active"];
+	    }
+	}
 	export class GuestToolsHostDNSStatus {
 	    host_dns_enabled: boolean;
 	    host_dns_active: boolean;
@@ -781,6 +813,8 @@ export namespace config {
 	    host_dns_mode?: string;
 	    host_dns_doh_url?: string;
 	    enable_hypervisor_switch?: boolean;
+	    fullscreen_hotkey_enabled?: boolean;
+	    fullscreen_hotkey?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -800,6 +834,8 @@ export namespace config {
 	        this.host_dns_mode = source["host_dns_mode"];
 	        this.host_dns_doh_url = source["host_dns_doh_url"];
 	        this.enable_hypervisor_switch = source["enable_hypervisor_switch"];
+	        this.fullscreen_hotkey_enabled = source["fullscreen_hotkey_enabled"];
+	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
 	    }
 	}
 

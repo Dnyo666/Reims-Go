@@ -153,6 +153,9 @@ type App struct {
 	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
+	fullscreenHotkey    host.FullscreenHotkeyService
+	fullscreenSyncMu    sync.Mutex
+	fullscreenTargets   fullscreenHotkeyTargetCache
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -219,6 +222,7 @@ func (a *App) startup(ctx context.Context) {
 		a.openDataRoot()
 	}
 	a.initPlugins()
+	a.syncFullscreenHotkeyTargets()
 	// Without a plugin manager, run the IME bridge and Guest Tools directly.
 	// With one, their plugins own them, and a plugin switched off stays off.
 	a.mu.Lock()
@@ -283,6 +287,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.inputShuttingDown = true
 	fallback := a.fallbackInputSvc
 	a.mu.Unlock()
+	a.fullscreenHotkey.Close()
 	if fallback != nil {
 		fallback.Close()
 	}
@@ -521,6 +526,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			ib.SetTargets(imeTargets)
 		}
 		a.syncKeymapRules()
+		a.syncFullscreenHotkeyTargets()
 		if tm != nil {
 			effLoc := i18n.EffectiveLocale(loc)
 			if runningCount >= 1 {
@@ -1032,6 +1038,8 @@ func (a *App) SetDataRoot(dir string) error {
 	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
 	curEnableHvSwitch := a.cfg.EnableHypervisorSwitch
 	curHostDNS := a.hostDNSConfigLocked()
+	curFullscreenHotkeyEnabled := a.cfg.FullscreenHotkeyEnabled
+	curFullscreenHotkey := a.cfg.FullscreenHotkey
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			a.mu.Unlock()
@@ -1078,6 +1086,8 @@ func (a *App) SetDataRoot(dir string) error {
 		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
 		nextCfg.EnableHypervisorSwitch = curEnableHvSwitch
 		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
+		nextCfg.FullscreenHotkeyEnabled = curFullscreenHotkeyEnabled
+		nextCfg.FullscreenHotkey = curFullscreenHotkey
 	}
 	if err := nextCfg.EnsureDirs(); err != nil {
 		return err
@@ -1107,8 +1117,12 @@ func (a *App) SetDataRoot(dir string) error {
 
 	// Leaving a read-only folder starts the plugins and polling it held back,
 	// even when the user picked the same folder again after fixing it.
-	if filepath.Clean(prev) != filepath.Clean(dir) || wasReadOnly {
+	rootChanged := filepath.Clean(prev) != filepath.Clean(dir) || wasReadOnly
+	if rootChanged {
 		a.resetDataRootCaches()
+	}
+	a.syncFullscreenHotkeyTargets()
+	if rootChanged {
 		a.reloadPlugins()
 		a.wakePoll()
 		if a.ctx != nil {

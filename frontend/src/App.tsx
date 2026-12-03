@@ -16,6 +16,7 @@ import { locText } from './components/SchemaForm'
 import { VMAction, VMBusyAction, VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB, recommendedResolution } from './lib/format'
+import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { LogLine, appendLog } from './lib/logs'
 import { macOSMajor } from './macos/macosRelease'
 import { currentTask, finishedTaskTTL, isActiveInstallerTask, pruneFinishedTasks, upsertTask } from './lib/tasks'
@@ -472,6 +473,9 @@ export const App: React.FC = () => {
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
   const canSuspend = state?.can_suspend ?? false
+  const fullscreenHotkey = state?.config.fullscreen_hotkey_enabled
+    ? resolveFullscreenHotkey(state.config.fullscreen_hotkey)
+    : undefined
 
   onTaskRef.current = (task: Task) => {
     publishPluginHostEvent('task.updated', task)
@@ -1198,6 +1202,7 @@ export const App: React.FC = () => {
                 graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
                 canSuspend,
               } : null}
+              fullscreenHotkey={fullscreenHotkey}
               onNewVM={openWizard}
               onVMAction={onVMAction}
               onVMSettings={() => { if (detail && effectiveState !== 'suspended') setShowSettings(true) }}
@@ -1416,6 +1421,7 @@ export const App: React.FC = () => {
                   }}
                   onToast={(title) => toasts.push({ kind: 'ok', title })}
                   onError={fail}
+                  fullscreenHotkey={fullscreenHotkey}
                   dropping={dropping}
                   pluginUI={pluginUI}
                   />

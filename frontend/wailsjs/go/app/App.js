@@ -214,6 +214,10 @@ export function GetDefenderExclusionCommand() {
   return window['go']['app']['App']['GetDefenderExclusionCommand']();
 }
 
+export function GetFullscreenHotkey() {
+  return window['go']['app']['App']['GetFullscreenHotkey']();
+}
+
 export function GetGuestToolsHostDNS(arg1) {
   return window['go']['app']['App']['GetGuestToolsHostDNS'](arg1);
 }
@@ -576,6 +580,10 @@ export function SetDataRoot(arg1) {
 
 export function SetEnableHypervisorSwitch(arg1) {
   return window['go']['app']['App']['SetEnableHypervisorSwitch'](arg1);
+}
+
+export function SetFullscreenHotkey(arg1) {
+  return window['go']['app']['App']['SetFullscreenHotkey'](arg1);
 }
 
 export function SetGuestPreventSleep(arg1, arg2) {
