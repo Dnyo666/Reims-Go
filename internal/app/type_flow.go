@@ -186,7 +186,7 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 		a.mu.Unlock()
 		if srv != nil {
 			pasteCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-			mode, err := srv.InjectText(pasteCtx, name, text, func(c context.Context) error {
+			mode, err := srv.InjectText(pasteCtx, driver.NewVMRef(canonicalID, name).Key(), text, func(c context.Context) error {
 				return computerUse.SendPasteShortcutCombo(c, vmDir, pasteCombo)
 			})
 			cancel()

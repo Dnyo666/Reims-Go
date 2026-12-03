@@ -802,9 +802,15 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 	if utf8.RuneCountInString(req.Text) > computerUseMaxTextRunes {
 		return nil, fmt.Errorf("text exceeds %d characters", computerUseMaxTextRunes)
 	}
-	vm, _, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
+	}
+	if route.kind == consoleRouteQMP {
+		// Typing below uses the host's own console; agents need the plugin on.
+		if _, err := a.computerUseService(); err != nil {
+			return nil, err
+		}
 	}
 	n, err := a.injectTextIntoVMForDriver(vm.DriverID, vm.Name, vm.Directory, req.Text, false, true)
 	if err != nil {
