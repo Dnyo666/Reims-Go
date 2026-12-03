@@ -11,6 +11,8 @@ import { TitleMenus } from './components/TitleMenus'
 import { UpdateCapsule, UpdatePhase } from './components/UpdateCapsule'
 import { DataRootReadOnly } from './components/DataRootReadOnly'
 import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar } from './components/Sidebar'
+import { PluginViewHost } from './components/PluginViewHost'
+import { locText } from './components/SchemaForm'
 import { VMAction, VMBusyAction, VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB, recommendedResolution } from './lib/format'
@@ -21,7 +23,10 @@ import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFo
 import { hasVisibleDialog } from './lib/dialogState'
 import { latestVMStatsWithDriver, refreshSubscribedVMStats, refreshVMStatsWithDriver } from './lib/vmStats'
 import { vmRefKey } from './lib/vmRef'
-import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail } from './types'
+import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
+import { publishPluginHostEvent } from './lib/pluginViewEvents'
+import { buildSafePluginAssetURL } from './lib/pluginAssets'
+import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, ViewContribution } from './types'
 import { Button, Tip, TooltipProvider } from './ui/controls'
 import { ConfirmDialog, Modal } from './ui/dialog'
 import { Toaster, useToasts } from './ui/toast'
@@ -74,7 +79,7 @@ const failKey: Record<VMBusyAction, I18nKey> = {
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null)
-  const [selected, setSelected] = useState<string>(HOST_ID)
+  const [selected, setSelectedPage] = useState<string>(HOST_ID)
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   // Check for a new release once the app is up, then every 6 hours, so the
   // sidebar's update button shows up without opening the About page.
@@ -119,6 +124,13 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   )
   const [pluginUI, setPluginUI] = useState<PluginUIContributions | null>(null)
+  const [pluginViewState, setPluginViewState] = useState<PluginViewState>(emptyPluginViewState)
+  const [pluginViewMeta, setPluginViewMeta] = useState<Record<string, { title?: string; badge?: { text: string; tone: string } }>>({})
+  // Host navigation always leaves plugin views, even when the target page is already selected underneath.
+  const setSelected = useCallback((id: string) => {
+    setPluginViewState(emptyPluginViewState)
+    setSelectedPage(id)
+  }, [])
   const [activeThemePayload, setActiveThemePayload] = useState<ActiveThemePayload | null>(null)
   const [themeRevision, setThemeRevision] = useState(0)
 
@@ -206,7 +218,7 @@ export const App: React.FC = () => {
       const s = await api.GetState()
       setState(s)
       setLoadError('')
-      setSelected((cur) => {
+      setSelectedPage((cur) => {
         if (PAGE_IDS.includes(cur)) return cur
         if ((s.vms ?? []).some((v) => vmRefKey(v) === cur || v.name === cur)) return cur
         return s.vms && s.vms.length > 0 ? vmRefKey(s.vms[0]) : HOST_ID
@@ -272,6 +284,111 @@ export const App: React.FC = () => {
     ? vms.find((v) => vmRefKey(v) === selected) ?? vms.find((v) => v.name === selected)
     : undefined
 
+  const pluginViews = pluginUI?.views ?? []
+  const findVM = (ref: string) => vms.find((item) => vmRefKey(item) === ref || item.name === ref)
+  const viewAvailable = (view: ViewContribution, vmRef?: string) => {
+    const vm = vmRef ? findVM(vmRef) : undefined
+    return matchViewCondition(view.when, { vmState: vm ? state?.transitions[vmRefKey(vm)] ?? vm.state : '', theme })
+  }
+  const openView = (view: ViewContribution, targetVM?: string) => {
+    const route: PluginViewRoute = { pluginId: view.pluginId ?? '', viewId: view.id, location: view.location as PluginViewRoute['location'], vm: targetVM, from: selected }
+    if (view.location === 'vm.tab') {
+      const target = findVM(targetVM || (selectedVM ? vmRefKey(selectedVM) : ''))
+      if (!target) throw new Error('A valid VM is required for this view')
+      route.vm = vmRefKey(target)
+    }
+    if (!route.vm && view.when?.split('==')[0].trim() === 'vmState' && selectedVM) route.vm = vmRefKey(selectedVM)
+    if (!viewAvailable(view, route.vm)) throw new Error('This view is not available in the current state')
+    if (view.location === 'vm.tab') setSelectedPage(route.vm!)
+    else if (view.location === 'settings') setSelectedPage(SETTINGS_ID)
+    setPluginViewState((current) => openPluginView(current, route))
+  }
+  const openViewFromClick = (view: ViewContribution, targetVM?: string) => {
+    try {
+      openView(view, targetVM)
+    } catch (error) {
+      fail(tr('open'), error)
+    }
+  }
+  const closeView = () => {
+    const result = closePluginView(pluginViewState)
+    setPluginViewState(result.state)
+    if (result.page && (PAGE_IDS.includes(result.page) || findVM(result.page))) setSelectedPage(result.page)
+    return { closed: result.closed }
+  }
+  const navigateHost = (target: { page?: string; vm?: string }) => {
+    if (target.vm) {
+      const vm = findVM(target.vm)
+      if (!vm) throw new Error(`Unknown VM: ${target.vm}`)
+      setSelected(vmRefKey(vm))
+      return
+    }
+    const pages: Record<string, string> = { host: HOST_ID, images: INSTALLERS_ID, plugins: PLUGINS_ID, settings: SETTINGS_ID, about: ABOUT_ID }
+    const page = pages[target.page ?? '']
+    if (!page) throw new Error(`Unknown page: ${target.page}`)
+    setSelected(page)
+  }
+  const updateViewMetadata = (view: ViewContribution, metadata: { title?: string; badge?: { text: string; tone: string } }) => {
+    const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
+    setPluginViewMeta((current) => ({ ...current, [key]: { ...current[key], ...metadata } }))
+  }
+  useEffect(() => {
+    const valid = new Set(pluginViews.map((view) => pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })))
+    setPluginViewState((current) => prunePluginViews(current, valid, (vm) => !!vm && vms.some((item) => vmRefKey(item) === vm), (route) => {
+      const view = findRouteView(route)
+      return !!view && viewAvailable(view, route.vm)
+    }))
+    setPluginViewMeta((current) => Object.fromEntries(Object.entries(current).filter(([key]) => valid.has(key))))
+  }, [pluginUI?.views, state?.vms, state?.transitions, selected, theme])
+  const findRouteView = (route: PluginViewRoute) =>
+    pluginViews.find((view) => (view.pluginId ?? '') === route.pluginId && view.id === route.viewId && view.location === route.location)
+  const routedView = pluginViewState.route ? findRouteView(pluginViewState.route) : undefined
+  const activePluginView = routedView && viewAvailable(routedView, pluginViewState.route?.vm) ? routedView : undefined
+  const activePluginRoute = activePluginView ? pluginViewState.route : null
+  const renderPluginView = (route: PluginViewRoute, view: ViewContribution, dialog = false) => (
+    <PluginViewHost
+      key={`${pluginViewKey(route)}:${route.vm ?? ''}:${dialog ? 'dialog' : 'page'}`}
+      view={view}
+      locale={locale}
+      appearance={theme}
+      assetToken={pluginUI?.asset_token ?? ''}
+      vm={route.vm}
+      dialog={dialog}
+      metadata={pluginViewMeta[pluginViewKey(route)]}
+      onMetadata={(metadata) => updateViewMetadata(view, metadata)}
+      onOpenView={openView}
+      onCloseView={dialog ? () => {
+        setPluginViewState((current) => closePluginDialog(current, route))
+        return { closed: true }
+      } : closeView}
+      onNavigate={navigateHost}
+    />
+  )
+  const renderVMTabs = () => {
+    if (!selectedVM) return null
+    const tabs = pluginViews.filter((view) => view.location === 'vm.tab' && viewAvailable(view, vmRefKey(selectedVM)))
+    if (tabs.length === 0) return null
+    return (
+      <div className="tabs rg-p-tabs" role="tablist" aria-label={tr('overview')}>
+        <button type="button" role="tab" className="tab rg-p-tab" aria-selected={!activePluginRoute || activePluginRoute.location !== 'vm.tab'} onClick={closeView}>
+          {tr('overview')}
+        </button>
+        {tabs.map((view) => {
+          const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
+          const selectedTab = activePluginRoute?.location === 'vm.tab' && pluginViewKey(activePluginRoute) === key
+          const badge = pluginViewMeta[key]?.badge
+          return (
+            <button key={key} type="button" role="tab" className="tab rg-p-tab" aria-selected={selectedTab} onClick={() => openViewFromClick(view, vmRefKey(selectedVM))}>
+              {locText(view.title, locale, view.id)}{badge ? ` · ${badge.text}` : ''}
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const sidebarSelected = activePluginRoute?.location === 'sidebar' ? `__plugin_view__:${pluginViewKey(activePluginRoute)}` : selected
+
   useEffect(() => {
     if (!selectedVM) { setDetail(null); return }
     api.GetVMDetail(selectedVM.name).then(setDetail).catch(() => setDetail(null))
@@ -318,6 +435,15 @@ export const App: React.FC = () => {
   }
   const locale: Locale = resolveActiveLocale(state?.config.locale, pluginUI?.locales, state?.detected_locale)
   const dir = localeDir(locale)
+  const settingsPluginViews = pluginViews.filter((view) => view.location === 'settings' && viewAvailable(view, selectedVM ? vmRefKey(selectedVM) : undefined)).map((view) => {
+    const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
+    return { id: key, title: locText(view.title, locale, view.id), badge: pluginViewMeta[key]?.badge?.text, onOpen: () => openViewFromClick(view) }
+  })
+  const sidebarPluginViews = pluginViews.filter((view) => view.location === 'sidebar' && viewAvailable(view, selectedVM ? vmRefKey(selectedVM) : undefined)).map((view) => {
+    const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
+    const icon = view.icon ? buildSafePluginAssetURL(pluginUI?.asset_token ?? '', view.pluginId, view.icon) ?? undefined : undefined
+    return { id: `__plugin_view__:${key}`, view, title: locText(view.title, locale, view.id), badge: pluginViewMeta[key]?.badge?.text, icon }
+  })
   useEffect(() => {
     const html = document.documentElement
     html.lang = locale === 'en-XA' ? 'en' : locale
@@ -348,6 +474,7 @@ export const App: React.FC = () => {
   const canSuspend = state?.can_suspend ?? false
 
   onTaskRef.current = (task: Task) => {
+    publishPluginHostEvent('task.updated', task)
     if (task.kind === 'app-update' && task.status === 'failed' && !notifiedTasks.current.has(task.id)) {
       notifiedTasks.current.set(task.id, task.updated_at)
       fail(tr('updateFailed'), task.error ?? '')
@@ -468,7 +595,7 @@ export const App: React.FC = () => {
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   // UI Contract v2 read-only document state attributes.
-  const currentView = showSetup ? 'setup' : selected === HOST_ID ? 'host' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
+  const currentView = showSetup ? 'setup' : activePluginRoute?.location === 'sidebar' ? 'plugins' : activePluginRoute?.location === 'settings' ? 'settings' : activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
   const isBusyAny = Object.keys(busy).length > 0 || runningTasks > 0
   const hasAnyError = unseenErrors > 0 || !!loadError
   const uiStateRef = useRef<UIStateSnapshot>({
@@ -526,7 +653,9 @@ export const App: React.FC = () => {
     for (const v of vms) {
       const key = vmRefKey(v)
       if (prev[key] !== undefined && prev[key] !== next[key]) {
-        emitThemeEvent('vm.stateChanged', { vm: key, name: v.name, driver: v.driver_id ?? '', from: prev[key], to: next[key] })
+        const payload = { vm: key, name: v.name, driver: v.driver_id ?? '', from: prev[key], to: next[key] }
+        emitThemeEvent('vm.stateChanged', payload)
+        publishPluginHostEvent('vm.stateChanged', payload)
       }
     }
   }, [vms, state?.transitions])
@@ -1144,11 +1273,16 @@ export const App: React.FC = () => {
             vms={vms}
             transitions={state?.transitions ?? {}}
             busyActions={busy}
-            selected={selected}
+            selected={sidebarSelected}
             hostReady={hostReady}
             canSuspend={canSuspend}
             onSelect={(id) => {
-              setSelected(id)
+              if (id.startsWith('__plugin_view__:')) {
+                const item = sidebarPluginViews.find((entry) => entry.id === id)
+                if (item) openViewFromClick(item.view)
+              } else {
+                setSelected(id)
+              }
               if (sidebarOpen && window.matchMedia('(max-width: 768px)').matches) {
                 toggleSidebar()
               }
@@ -1161,6 +1295,7 @@ export const App: React.FC = () => {
             downloading={Object.values(taskMap).some(isActiveInstallerTask)}
             safeMode={state?.safe_mode}
             updateDot={!!appUpdate?.has_update}
+            pluginViews={sidebarPluginViews}
             updateCard={showUpdateCard ? (
               <UpdateCapsule
                 locale={locale}
@@ -1184,6 +1319,11 @@ export const App: React.FC = () => {
                 <div className="page">
                   {loadError ? <div className="notice notice-error">{loadError}</div> : <span className="muted">…</span>}
                 </div>
+              ) : activePluginRoute && activePluginView ? (
+                <>
+                  {activePluginRoute.location === 'vm.tab' && renderVMTabs()}
+                  {renderPluginView(activePluginRoute, activePluginView)}
+                </>
               ) : selected === INSTALLERS_ID ? (
                 <ImagesPage
                   locale={locale}
@@ -1216,9 +1356,13 @@ export const App: React.FC = () => {
                   onError={fail}
                   onThemeChanged={() => setThemeRevision((r) => r + 1)}
                   onLocaleSwitch={(l) => void setLang(l)}
+                  onOpenView={openView}
+                  onNavigate={navigateHost}
                 />
               ) : selectedVM ? (
-                <VMPage
+                <>
+                  {renderVMTabs()}
+                  <VMPage
                   locale={locale}
                   name={selectedVM.name}
                   driverID={selectedVM.driver_id ?? ''}
@@ -1274,7 +1418,8 @@ export const App: React.FC = () => {
                   onError={fail}
                   dropping={dropping}
                   pluginUI={pluginUI}
-                />
+                  />
+                </>
               ) : selected === SETTINGS_ID ? (
                 <AppSettingsPage
                   state={state}
@@ -1284,6 +1429,7 @@ export const App: React.FC = () => {
                   themeMode={effectiveThemeMode}
                   canLight={canLight}
                   canDark={canDark}
+                  pluginViews={settingsPluginViews}
                   onThemeMode={setThemeMode}
                   onSetLocale={setLang}
                   onRefresh={refresh}
@@ -1492,6 +1638,12 @@ export const App: React.FC = () => {
             }}
           />
         )}
+
+        {/* Every open dialog stays mounted so the ones underneath keep their state. */}
+        {pluginViewState.dialogs.map((route) => {
+          const view = findRouteView(route)
+          return view && renderPluginView(route, view, true)
+        })}
 
         <div className="rg-layer rg-layer-overlay" data-rg-layer="layer.overlay" aria-hidden="true" />
       </div>

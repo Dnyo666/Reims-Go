@@ -46,15 +46,17 @@ interface Props {
   updateCard?: React.ReactNode
   /** A newer release exists: dot on the About entry. */
   updateDot?: boolean
+  /** Declared plugin pages shown after the built-in Plugins entry. */
+  pluginViews?: { id: string; title: string; badge?: string; icon?: string }[]
 }
 
 export const Sidebar: React.FC<Props> = ({
-  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot,
+  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot, pluginViews = [],
 }) => {
   const tr = (k: I18nKey) => t(locale, k)
   const listRef = useRef<HTMLDivElement>(null)
   const ctxOpenedByPointerRef = useRef(false)
-  const ids = [...vms.map((v) => vmRefKey(v)), INSTALLERS_ID, PLUGINS_ID, HOST_ID, SETTINGS_ID, ABOUT_ID]
+  const ids = [...vms.map((v) => vmRefKey(v)), INSTALLERS_ID, PLUGINS_ID, ...pluginViews.map((view) => view.id), HOST_ID, SETTINGS_ID, ABOUT_ID]
 
   // Listbox keyboard model: ↑/↓/Home/End move selection and focus together.
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -81,6 +83,7 @@ export const Sidebar: React.FC<Props> = ({
     onDoubleClick?: () => void,
     dot?: boolean,
     vm?: { state: string; driver: string; busy: boolean },
+    badgeText?: string,
   ) => (
     <button
       key={id}
@@ -101,6 +104,7 @@ export const Sidebar: React.FC<Props> = ({
       <span className={`nav-icon-badge ${badgeClass}`} aria-hidden="true">{icon}</span>
       <span className="nav-label">{label}</span>
       {dot && <span className="nav-dot" aria-hidden="true" />}
+      {badgeText && <span className="badge rg-p-badge badge-idle">{badgeText}</span>}
       {kind && (
         <Tip label={stateLabel} side="right">
           <span className="hstack"><StatusShape kind={kind} /></span>
@@ -256,6 +260,18 @@ export const Sidebar: React.FC<Props> = ({
             safeMode ? tr('pluginSafeModeShort') : '',
             safeMode ? 'warn' : null,
           )}
+          {pluginViews.map((view) => navBtn(
+            view.id,
+            view.title,
+            view.icon ? <span className="plugin-view-icon" aria-hidden="true" style={{ WebkitMaskImage: `url("${view.icon}")`, maskImage: `url("${view.icon}")` }} /> : <Puzzle size={13} />,
+            'nav-icon-plugins',
+            '',
+            null,
+            undefined,
+            false,
+            undefined,
+            view.badge,
+          ))}
           {navBtn(
             HOST_ID,
             tr('sidebarHost'),
