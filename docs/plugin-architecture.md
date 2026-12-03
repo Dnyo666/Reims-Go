@@ -58,7 +58,7 @@ Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 V
 
 页面可通过 `ui.confirm` 请求确认框，通过 `ui.showForm` 打开声明式表单，通过 `ui.copy` 复制文本，通过 `ui.openExternal` 打开经宿主校验的 HTTPS 外链，并使用 `ui.setTitle`、`ui.setBadge` 更新当前视图元数据。`ui.openView` 仅打开本插件声明的视图，`ui.close` 关闭当前视图或顶层对话框，`ui.navigate` 进入内置宿主页面；这些操作不会关闭应用窗口。确认框使用 `ui:notify` 权限，其他界面动作使用 `ui:slot` 权限。
 
-`vm.get` 返回不含宿主路径的虚拟机详情。`settings.get` 与 `settings.set` 仅访问本插件清单声明的设置，校验类型、枚举、数值范围和 app/VM 作用域；秘密值读取时保持掩码，写入时沿用现有加密保存。`allow_ai_access` 记录用户对单台虚拟机的授权，只能由用户在宿主设置中修改。`storage.get`、`storage.set`、`storage.list` 与 `storage.delete` 提供按插件隔离且重启后保留的 JSON 键值存储，需要 `fs:plugin_data` 权限；存储键、单值与总大小均有上限，文件损坏时明确报错，不自动清空已有状态。
+`vm.get` 返回不含宿主路径的虚拟机详情。`settings.get` 与 `settings.set` 仅访问本插件清单声明的设置，校验类型、枚举、数值范围和 app/VM 作用域。访问 VM 级设置要求 `vm:read` 权限。秘密值读取时保持掩码，写入时沿用现有加密保存。`allow_ai_access` 记录用户对单台虚拟机的授权，只能由用户在宿主设置中修改。`storage.get`、`storage.set`、`storage.list` 与 `storage.delete` 提供按插件隔离且重启后保留的 JSON 键值存储，需要 `fs:plugin_data` 权限；存储键、单值与总大小均有上限，文件损坏时明确报错，不自动清空已有状态。
 
 `file.pick` 与 `file.save` 通过原生对话框取得插件专属文件句柄，`file.read` 与 `file.write` 只接受这些句柄，不接受任意宿主路径，支持 UTF-8 和 Base64，单个文件上限为 8 MiB。`task.start`、`task.update` 与 `task.finish` 复用底部任务进度区，任务按插件归属校验，支持协作取消。页面关闭或重新加载时，宿主取消该页面未结束的任务；停用、卸载或切换数据目录会取消任务并撤销文件句柄。
 

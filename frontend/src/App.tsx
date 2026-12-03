@@ -326,9 +326,12 @@ export const App: React.FC = () => {
   }
   useEffect(() => {
     const valid = new Set(pluginViews.map((view) => pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })))
-    setPluginViewState((current) => prunePluginViews(current, valid, (vm) => !!vm && vms.some((item) => vmRefKey(item) === vm)))
+    setPluginViewState((current) => prunePluginViews(current, valid, (vm) => !!vm && vms.some((item) => vmRefKey(item) === vm), (route) => {
+      const view = findRouteView(route)
+      return !!view && viewAvailable(view, route.vm)
+    }))
     setPluginViewMeta((current) => Object.fromEntries(Object.entries(current).filter(([key]) => valid.has(key))))
-  }, [pluginUI?.views, state?.vms])
+  }, [pluginUI?.views, state?.vms, state?.transitions, selected, theme])
   const findRouteView = (route: PluginViewRoute) =>
     pluginViews.find((view) => (view.pluginId ?? '') === route.pluginId && view.id === route.viewId && view.location === route.location)
   const routedView = pluginViewState.route ? findRouteView(pluginViewState.route) : undefined

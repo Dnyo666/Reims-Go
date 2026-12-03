@@ -61,8 +61,9 @@ export function prunePluginViews(
   state: PluginViewState,
   validViews: ReadonlySet<string>,
   validVM: (vm: string | undefined) => boolean,
+  available: (route: PluginViewRoute) => boolean = () => true,
 ): PluginViewState {
-  const valid = (route: PluginViewRoute) => validViews.has(pluginViewKey(route)) && (route.location !== 'vm.tab' || validVM(route.vm))
+  const valid = (route: PluginViewRoute) => validViews.has(pluginViewKey(route)) && (route.location !== 'vm.tab' || validVM(route.vm)) && available(route)
   const route = state.route && valid(state.route) ? state.route : null
   return {
     route,

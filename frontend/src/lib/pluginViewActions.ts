@@ -60,16 +60,29 @@ type PluginInvoke = PluginViewActionHandlers['invoke']
 export function createPluginTaskScope(call: PluginInvoke): { invoke: PluginInvoke; close: () => void } {
   const running = new Set<string>()
   let closed = false
-  const cancel = (id: string) => {
-    call('task.finish', { id, status: 'canceled' })
-      .catch((e) => console.warn('[plugin] cancel task of a closed page failed:', id, e))
+  const cancel = async (id: string) => {
+    const params = { id, status: 'canceled' }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await call('task.finish', params)
+        return
+      } catch (error) {
+        // Allow the host's one-second rate window to reset before retrying cleanup.
+        if (attempt < 2 && /exceeded Host API rate limit/.test(String(error))) {
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+          continue
+        }
+        console.warn('[plugin] cancel task of a closed page failed:', id, error)
+        return
+      }
+    }
   }
   return {
     invoke: async (method, params) => {
       const result = await call(method, params)
       if (method === 'task.start') {
         const { id } = result as { id: string }
-        if (closed) cancel(id)
+        if (closed) await cancel(id)
         else running.add(id)
       } else if (method === 'task.finish') {
         running.delete(String(params.id))

@@ -69,6 +69,11 @@ func TestPanelBridgeViewsAndForm(t *testing.T) {
 
 func TestPanelBridgeSettings(t *testing.T) {
 	a := newPanelBridgeTestApp(t)
+	for _, method := range []string{"settings.get", "settings.set"} {
+		if _, err := a.PanelBridgeCall("vendor.panel", method, map[string]any{"vm": "unknown"}); err == nil || !strings.Contains(err.Error(), `lacks permission "vm:read"`) {
+			t.Fatalf("%s resolved the VM without vm:read: %v", method, err)
+		}
+	}
 	result, err := a.PanelBridgeCall("vendor.panel", "settings.get", map[string]any{"key": "mode"})
 	if err != nil {
 		t.Fatal(err)

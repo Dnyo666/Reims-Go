@@ -316,3 +316,24 @@ test('closing a plugin page cancels only its unfinished tasks', async () => {
   await late
   assert.deepEqual(canceled, ['task-2', 'task-3'])
 })
+
+test('closing a page retries cleanup of a late task after rate limiting', async () => {
+  let attempts = 0
+  const scope = createPluginTaskScope(async (method) => {
+    if (method === 'task.start') return { id: 'late-task' }
+    if (++attempts === 1) throw new Error('plugin exceeded Host API rate limit')
+    return {}
+  })
+  const start = scope.invoke('task.start', {})
+  scope.close()
+  await start
+  assert.equal(attempts, 2)
+})
+
+test('pruning removes a view and dialogs when their conditions stop matching', () => {
+  const page = { pluginId: 'demo', viewId: 'vm', location: 'vm.tab', vm: 'vm-1' }
+  const dialog = { ...page, viewId: 'dialog', location: 'dialog' }
+  let state = openPluginView(emptyPluginViewState, page)
+  state = openPluginView(state, dialog)
+  assert.deepEqual(prunePluginViews(state, new Set(['demo/vm', 'demo/dialog']), () => true, () => false), emptyPluginViewState)
+})

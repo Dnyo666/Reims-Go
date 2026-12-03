@@ -64,10 +64,15 @@ func (a *App) panelSettingsVM(vm string) (string, error) {
 }
 
 func (a *App) panelSettingsCall(mgr *plugin.Manager, pluginID, method string, params map[string]any) (any, error) {
-	if err := mgr.Broker().AllowRate(pluginID); err != nil {
+	vm, err := panelTextParam(params, "vm", false, 200, false)
+	if err != nil {
 		return nil, err
 	}
-	vm, err := panelTextParam(params, "vm", false, 200, false)
+	if vm != "" {
+		err = mgr.Broker().Authorize(pluginID, "vm:read")
+	} else {
+		err = mgr.Broker().AllowRate(pluginID)
+	}
 	if err != nil {
 		return nil, err
 	}
