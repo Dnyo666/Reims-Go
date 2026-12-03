@@ -52,7 +52,7 @@ func newElevateTestEnv(t *testing.T) *elevateTestEnv {
 		e.dismissed = append(e.dismissed, id)
 		e.mu.Unlock()
 	}
-	e.app.elevateRunner = func(_ context.Context, exePath, action, targetUser string) (host.ElevationResult, error) {
+	e.app.elevateRunner = func(_ context.Context, action, targetUser string) (host.ElevationResult, error) {
 		e.runs.Add(1)
 		e.mu.Lock()
 		e.runArgs = []string{action, targetUser}

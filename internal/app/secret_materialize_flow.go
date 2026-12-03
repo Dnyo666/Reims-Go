@@ -97,11 +97,11 @@ func encodeSecret(secret, format string) (string, error) {
 // result into the VM's folder. The plugin gets back only the path.
 func (a *App) materializeSecret(broker *plugin.Broker, source secretSource, pluginID string, raw json.RawMessage) (any, error) {
 	var req struct {
-		Setting  string        `json:"setting"`
-		Ref      plugin.VMRef  `json:"ref"`
-		Template string        `json:"template"`
-		Dest     string        `json:"dest"`
-		Format   string        `json:"format"`
+		Setting  string       `json:"setting"`
+		Ref      plugin.VMRef `json:"ref"`
+		Template string       `json:"template"`
+		Dest     string       `json:"dest"`
+		Format   string       `json:"format"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
@@ -156,11 +156,12 @@ func (a *App) materializeSecret(broker *plugin.Broker, source secretSource, plug
 		return nil, err
 	}
 	content := strings.ReplaceAll(req.Template, secretPlaceholder, encoded)
-	if err := writeSecretFile(dest, []byte(content)); err != nil {
+	// Record the file first: a crash in between leaves a record without a file,
+	// never a secret file nobody cleans up.
+	if err := a.trackMaterializedSecret(materializedSecret{VMKey: vm.Ref().Key(), PluginID: pluginID, Setting: req.Setting, Path: dest}); err != nil {
 		return nil, err
 	}
-	if err := a.trackMaterializedSecret(materializedSecret{VMKey: vm.Ref().Key(), PluginID: pluginID, Setting: req.Setting, Path: dest}); err != nil {
-		_ = os.Remove(dest)
+	if err := writeSecretFile(dest, []byte(content)); err != nil {
 		return nil, err
 	}
 	// The audit line names the setting and its size, never the value.
@@ -249,6 +250,8 @@ func saveMaterializedSecrets(path string, doc materializedSecretsFile) error {
 
 func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
 
+// trackMaterializedSecret records entry. It refuses a file that already exists
+// without a record of the same VM and plugin: the host would later delete it.
 func (a *App) trackMaterializedSecret(entry materializedSecret) error {
 	path := a.materializedSecretsPath()
 	if path == "" {
@@ -262,27 +265,47 @@ func (a *App) trackMaterializedSecret(entry materializedSecret) error {
 	}
 	for i := range doc.Entries {
 		if samePath(doc.Entries[i].Path, entry.Path) {
+			if doc.Entries[i].VMKey != entry.VMKey || doc.Entries[i].PluginID != entry.PluginID {
+				return errors.New("dest holds a secret file of another VM or plugin")
+			}
 			doc.Entries[i] = entry
 			return saveMaterializedSecrets(path, doc)
 		}
+	}
+	if _, err := os.Lstat(entry.Path); err == nil {
+		return errors.New("dest already exists")
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	doc.Entries = append(doc.Entries, entry)
 	return saveMaterializedSecrets(path, doc)
 }
 
-// wipeFile overwrites a secret file before it is deleted.
-func wipeFile(path string) {
-	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() {
-		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
-			_, _ = f.Write(make([]byte, st.Size()))
-			_ = f.Close()
+// wipeFile overwrites a secret file and deletes it. A missing file is fine.
+func wipeFile(path string) error {
+	st, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode().IsRegular() {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(make([]byte, st.Size()))
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
 		}
 	}
-	_ = os.Remove(path)
+	return os.Remove(path)
 }
 
 // removeMaterialized deletes the tracked files chosen by match and drops
-// their records. It returns how many files it handled.
+// their records. A file it cannot delete keeps its record for the next try.
+// It returns how many files it deleted.
 func (a *App) removeMaterialized(match func(materializedSecret) bool) (int, error) {
 	path := a.materializedSecretsPath()
 	if path == "" {
@@ -296,19 +319,23 @@ func (a *App) removeMaterialized(match func(materializedSecret) bool) (int, erro
 	}
 	kept := doc.Entries[:0:0]
 	removed := 0
+	var errs []error
 	for _, e := range doc.Entries {
 		if match(e) {
-			wipeFile(e.Path)
-			removed++
-			continue
+			err := wipeFile(e.Path)
+			if err == nil {
+				removed++
+				continue
+			}
+			errs = append(errs, err)
 		}
 		kept = append(kept, e)
 	}
-	if removed == 0 {
-		return 0, nil
+	if removed > 0 {
+		doc.Entries = kept
+		errs = append(errs, saveMaterializedSecrets(path, doc))
 	}
-	doc.Entries = kept
-	return removed, saveMaterializedSecrets(path, doc)
+	return removed, errors.Join(errs...)
 }
 
 // discardSecret deletes the files a plugin materialized for one VM, or just

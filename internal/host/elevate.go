@@ -30,7 +30,6 @@ type ElevationResult struct {
 	ExitCode       int    `json:"exit_code,omitempty"`
 	RebootRequired bool   `json:"reboot_required,omitempty"`
 	LogoffRequired bool   `json:"logoff_required,omitempty"`
-	Error          string `json:"error,omitempty"`
 }
 
 var elevationActions = map[string]ElevationActionSpec{
@@ -67,11 +66,4 @@ func ValidateElevationTargetUser(user string) error {
 		}
 	}
 	return nil
-}
-
-// isNetAlreadyMemberOutput reports whether `net localgroup /add` failed only
-// because the account already belongs to the group (system error 1378, which
-// every Windows display language prints with the same number).
-func isNetAlreadyMemberOutput(output string) bool {
-	return strings.Contains(output, "1378")
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -112,7 +111,6 @@ func TestHostDownloadVerifiesAndReportsProgress(t *testing.T) {
 		"explicit hash": {"url": srv.URL + "/file.bin", "sha256": sum(body), "dest": "a/file.bin"},
 		"sums file":     {"url": srv.URL + "/file.bin", "sha256_url": srv.URL + "/SHA256SUMS.txt", "sha256_name": "file.bin", "dest": "b/file.bin"},
 		"single hash":   {"url": srv.URL + "/file.bin", "sha256_url": srv.URL + "/one.sha256", "dest": "c/file.bin"},
-		"no checksum":   {"url": srv.URL + "/file.bin", "dest": "d/file.bin", "label": "plain"},
 	}
 	for name, req := range cases {
 		id, err := e.start(t, e.plugin, req)
@@ -158,14 +156,15 @@ func TestHostDownloadChecksOriginsAndDestinations(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "out.bin")
 
 	bad := map[string]map[string]any{
-		"undeclared origin":      {"url": denied.URL + "/x", "dest": "a.bin"},
+		"undeclared origin":      {"url": denied.URL + "/x", "sha256": sum([]byte("ok")), "dest": "a.bin"},
 		"undeclared checksum":    {"url": srv.URL + "/x", "sha256_url": denied.URL + "/sums", "dest": "a.bin"},
-		"plain http to a remote": {"url": "http://example.com/x", "dest": "a.bin"},
-		"url with user info":     {"url": strings.Replace(srv.URL, "http://", "http://user:pw@", 1) + "/x", "dest": "a.bin"},
-		"file scheme":            {"url": "file:///C:/Windows/win.ini", "dest": "a.bin"},
-		"dest above the folder":  {"url": srv.URL + "/x", "dest": "../escaped.bin"},
-		"dest elsewhere":         {"url": srv.URL + "/x", "dest": outside},
-		"empty dest":             {"url": srv.URL + "/x", "dest": ""},
+		"plain http to a remote": {"url": "http://example.com/x", "sha256": sum([]byte("ok")), "dest": "a.bin"},
+		"url with user info":     {"url": strings.Replace(srv.URL, "http://", "http://user:pw@", 1) + "/x", "sha256": sum([]byte("ok")), "dest": "a.bin"},
+		"file scheme":            {"url": "file:///C:/Windows/win.ini", "sha256": sum([]byte("ok")), "dest": "a.bin"},
+		"dest above the folder":  {"url": srv.URL + "/x", "sha256": sum([]byte("ok")), "dest": "../escaped.bin"},
+		"dest elsewhere":         {"url": srv.URL + "/x", "sha256": sum([]byte("ok")), "dest": outside},
+		"empty dest":             {"url": srv.URL + "/x", "sha256": sum([]byte("ok")), "dest": ""},
+		"no checksum":            {"url": srv.URL + "/x", "dest": "a.bin"},
 		"bad hash":               {"url": srv.URL + "/x", "sha256": "zz", "dest": "a.bin"},
 	}
 	for name, req := range bad {
@@ -177,7 +176,7 @@ func TestHostDownloadChecksOriginsAndDestinations(t *testing.T) {
 		t.Fatal("a file was written outside the allowed folders")
 	}
 	// Another plugin without the permission cannot use this origin.
-	if id, err := e.start(t, e.other, map[string]any{"url": srv.URL + "/x", "dest": "a.bin"}); err == nil {
+	if id, err := e.start(t, e.other, map[string]any{"url": srv.URL + "/x", "sha256": sum([]byte("ok")), "dest": "a.bin"}); err == nil {
 		t.Fatalf("a plugin without the net permission started download %s", id)
 	}
 }
@@ -196,7 +195,7 @@ func TestHostDownloadCancelIsPerPlugin(t *testing.T) {
 	}))
 	defer srv.Close()
 	e := newDownloadTestEnv(t, srv.URL, "127.0.0.1")
-	id, err := e.start(t, e.plugin, map[string]any{"url": srv.URL + "/slow", "dest": "slow.bin"})
+	id, err := e.start(t, e.plugin, map[string]any{"url": srv.URL + "/slow", "sha256": sum([]byte("x")), "dest": "slow.bin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,13 +231,13 @@ func TestDownloadRedirectsNeverDowngradeOrReachInternalHosts(t *testing.T) {
 	}
 	via := []*http.Request{req("https://downloads.example.com/file")}
 	cases := map[string]string{
-		"downgrade to http":        "http://8.8.8.8/x",
-		"loopback":                 "https://127.0.0.1/x",
-		"loopback name":            "https://localhost/x",
-		"private range":            "https://10.1.2.3/x",
-		"link local":               "https://169.254.169.254/latest",
-		"scheme change":            "ftp://8.8.8.8/x",
-		"user info":                "https://u:p@8.8.8.8/x",
+		"downgrade to http": "http://8.8.8.8/x",
+		"loopback":          "https://127.0.0.1/x",
+		"loopback name":     "https://localhost/x",
+		"private range":     "https://10.1.2.3/x",
+		"link local":        "https://169.254.169.254/latest",
+		"scheme change":     "ftp://8.8.8.8/x",
+		"user info":         "https://u:p@8.8.8.8/x",
 	}
 	for name, target := range cases {
 		if err := client.CheckRedirect(req(target), via); err == nil {
@@ -260,7 +259,6 @@ func TestDownloadRedirectsNeverDowngradeOrReachInternalHosts(t *testing.T) {
 	if err := local.CheckRedirect(req("http://127.0.0.1:1/g"), []*http.Request{req("http://127.0.0.1:1/f")}); err != nil {
 		t.Errorf("a loopback redirect from a loopback origin was refused: %v", err)
 	}
-	_ = context.Background()
 }
 
 func TestHasRunningDownloadFollowsPluginDownloads(t *testing.T) {

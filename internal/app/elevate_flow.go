@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/user"
 	"strings"
 	"time"
@@ -32,7 +31,7 @@ type ElevationPrompt struct {
 	NeedsLogoff bool   `json:"needs_logoff,omitempty"`
 }
 
-type elevationRunner func(ctx context.Context, exePath, action, targetUser string) (host.ElevationResult, error)
+type elevationRunner func(ctx context.Context, action, targetUser string) (host.ElevationResult, error)
 
 func (a *App) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
 	if mgr == nil || mgr.Broker() == nil {
@@ -54,7 +53,7 @@ func (a *App) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 
 // requestElevation runs one plugin elevation request: check the permission and
 // the closed action list, ask the person in the desktop window, and only after
-// a yes start the elevated helper (which raises the Windows UAC prompt). A no,
+// a yes run the action (which raises the Windows UAC prompt). A no,
 // a timeout or a missing window ends the request before anything runs.
 func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, raw json.RawMessage) (any, error) {
 	if err := broker.Authorize(pluginID, "driver:vm"); err != nil {
@@ -156,7 +155,6 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	}
 	broker.Audit(pluginID, "ELEVATE_APPROVED", spec.Action)
 
-	exePath, _ := os.Executable()
 	targetUser := ""
 	if spec.Action == host.ElevateHyperVAddAdminGroup {
 		cur, err := user.Current()
@@ -169,7 +167,7 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	if runner == nil {
 		runner = host.RunElevatedAction
 	}
-	res, err := runner(ctx, exePath, spec.Action, targetUser)
+	res, err := runner(ctx, spec.Action, targetUser)
 	if err != nil {
 		if errors.Is(err, host.ErrElevationDeclined) {
 			broker.Audit(pluginID, "ELEVATE_UAC_DECLINED", spec.Action)

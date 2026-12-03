@@ -33,7 +33,7 @@ type ConsoleScreenshotRequest struct {
 // ConsoleScreenshotResult describes the frame the driver wrote to the
 // requested path.
 type ConsoleScreenshotResult struct {
-	Path         string `json:"path,omitempty"` // empty or equal to the requested path
+	Path         string `json:"path,omitempty"`   // empty or equal to the requested path
 	Format       string `json:"format,omitempty"` // "png" (default) or "ppm"
 	Width        int    `json:"width,omitempty"`
 	Height       int    `json:"height,omitempty"`

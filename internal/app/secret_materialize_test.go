@@ -20,15 +20,15 @@ import (
 const testSecret = `p@ss<&>w0rd"é`
 
 type secretTestEnv struct {
-	app            *App
-	h              *fakedriver.Harness
-	ownerPlugin    string
-	ownerDriver    driver.Driver
-	otherPlugin    string
-	otherDriver    driver.Driver
-	vmDir          string
-	source         secretSource
-	sourceCalls    int
+	app         *App
+	h           *fakedriver.Harness
+	ownerPlugin string
+	ownerDriver driver.Driver
+	otherPlugin string
+	otherDriver driver.Driver
+	vmDir       string
+	source      secretSource
+	sourceCalls int
 }
 
 func newSecretTestEnv(t *testing.T) *secretTestEnv {
@@ -245,5 +245,51 @@ func TestDiscardSecretAndVMDeletionRemoveTheFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(restarted.materializedSecretsPath()); !os.IsNotExist(err) {
 		t.Fatal("the tracking file outlived its last entry")
+	}
+}
+
+func TestMaterializeSecretKeepsExistingFiles(t *testing.T) {
+	e := newSecretTestEnv(t)
+	own := filepath.Join(e.vmDir, "disk.img")
+	if err := os.WriteFile(own, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.materialize(t, e.ownerPlugin, e.request("disk.img", "")); err == nil {
+		t.Fatal("a file the host did not create was overwritten")
+	}
+	e.app.discardMaterializedSecretsForVM(driver.NewVMRef(e.ownerDriver.ID(), "dev").Key())
+	if raw, err := os.ReadFile(own); err != nil || string(raw) != "keep" {
+		t.Fatalf("existing file = %q, %v", raw, err)
+	}
+	for range 2 { // the host may refresh its own file
+		if _, err := e.materialize(t, e.ownerPlugin, e.request("a.xml", "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiscardSecretRetriesAFileItCouldNotDelete(t *testing.T) {
+	e := newSecretTestEnv(t)
+	res, err := e.materialize(t, e.ownerPlugin, e.request("a.xml", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := res.(map[string]any)["path"].(string)
+	// A non-empty folder in the file's place cannot be removed.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	all := func(materializedSecret) bool { return true }
+	if n, err := e.app.removeMaterialized(all); err == nil || n != 0 {
+		t.Fatalf("removed %d, %v; want an error", n, err)
+	}
+	if err := os.Remove(filepath.Join(path, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.app.removeMaterialized(all); err != nil || n != 1 {
+		t.Fatalf("the retry removed %d, %v", n, err)
 	}
 }

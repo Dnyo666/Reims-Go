@@ -184,21 +184,10 @@ func TestConsoleCaptureGuardsTheFramePathADriverReturns(t *testing.T) {
 	}
 	cleanup()
 
-	// A frame inside the data folder is accepted and kept by cleanup.
+	// Any other file is rejected, even one inside the data folder.
 	own := filepath.Join(root, "own-frame.png")
-	path, _, cleanup, err := a.consoleCapture(ctx, route(&stubConsole{file: own, res: driver.ConsoleScreenshotResult{Path: own}}), 0)
-	if err != nil || path != own {
-		t.Fatalf("a frame inside the data folder = %q, %v", path, err)
-	}
-	cleanup()
-	if _, err := os.Stat(own); err != nil {
-		t.Fatal("cleanup deleted a frame the driver owns")
-	}
-
-	// A frame outside every allowed folder is rejected.
-	outside := filepath.Join(filepath.VolumeName(os.TempDir())+string(os.PathSeparator), "reims-outside", "frame.png")
-	if _, _, _, err := a.consoleCapture(ctx, route(&stubConsole{res: driver.ConsoleScreenshotResult{Path: outside}}), 0); err == nil {
-		t.Fatal("a frame outside the allowed folders was accepted")
+	if _, _, _, err := a.consoleCapture(ctx, route(&stubConsole{file: own, res: driver.ConsoleScreenshotResult{Path: own}}), 0); err == nil {
+		t.Fatal("a frame at a path the driver chose was accepted")
 	}
 
 	// An unsupported frame format is rejected.
@@ -225,14 +214,21 @@ func TestAgentCallsOnADriverConsoleVMAskForConfirmationInProtectedPhases(t *test
 			t.Fatalf("phase %s: err = %v, want confirmation_required", phase, err)
 		}
 	}
+	// A phase the host cannot read must not pass for the normal one.
+	if err := os.WriteFile(filepath.Join(ct.vmRoot, "dev", "phase"), []byte("bogus"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key()); err == nil {
+		t.Fatal("a VM with an unreadable phase was treated as normal")
+	}
 }
 
 func TestComputerUsePhasePrefersTheDriverReportedPhase(t *testing.T) {
 	for phase, want := range map[string]string{
-		"":                     "normal",
-		driver.PhaseNormal:     "normal",
-		driver.PhaseInstaller:  "installer",
-		driver.PhaseRecovery:   "recovery",
+		"":                    "normal",
+		driver.PhaseNormal:    "normal",
+		driver.PhaseInstaller: "installer",
+		driver.PhaseRecovery:  "recovery",
 	} {
 		if got := computerUseVMPhase(driver.VMInfo{Phase: phase}); got != want {
 			t.Errorf("phase %q -> %q, want %q", phase, got, want)

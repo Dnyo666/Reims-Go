@@ -210,66 +210,6 @@ func resolveExpectedSum(ctx context.Context, client *http.Client, sumsURL, name 
 	return "", fmt.Errorf("the checksum document has no entry for %s", name)
 }
 
-type progressWriter struct {
-	w     io.Writer
-	done  int64
-	total int64
-	fn    func(done, total int64)
-}
-
-func (p *progressWriter) Write(b []byte) (int, error) {
-	n, err := p.w.Write(b)
-	p.done += int64(n)
-	if p.fn != nil {
-		p.fn(p.done, p.total)
-	}
-	return n, err
-}
-
-// downloadPlain fetches url to dest with no checksum: into dest.part, then renamed.
-func downloadPlain(ctx context.Context, client *http.Client, url, dest string, size int64, fn func(done, total int64)) error {
-	req, err := fetch.NewRequest(ctx, url)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download: HTTP %d", resp.StatusCode)
-	}
-	total := size
-	if total <= 0 && resp.ContentLength > 0 {
-		total = resp.ContentLength
-	}
-	if total > downloadMaxBytes {
-		return fmt.Errorf("download is larger than %d bytes", downloadMaxBytes)
-	}
-	part := dest + ".part"
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(&progressWriter{w: f, total: total, fn: fn}, io.LimitReader(resp.Body, downloadMaxBytes+1))
-	closeErr := f.Close()
-	if err == nil && n > downloadMaxBytes {
-		err = fmt.Errorf("download is larger than %d bytes", downloadMaxBytes)
-	}
-	if err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		_ = os.Remove(part)
-		return err
-	}
-	return os.Rename(part, dest)
-}
-
 type downloadEvent struct {
 	ID      string  `json:"id"`
 	Status  string  `json:"status"` // running | done | failed | canceled
@@ -306,6 +246,9 @@ func (a *App) startPluginDownload(broker *plugin.Broker, notify downloadNotifier
 	want := strings.ToLower(strings.TrimSpace(req.SHA256))
 	if want != "" && !isHex64(want) {
 		return nil, errors.New("sha256 must be 64 hex digits")
+	}
+	if want == "" && strings.TrimSpace(req.SHA256URL) == "" {
+		return nil, errors.New("sha256 or sha256_url is required")
 	}
 	if len(roots) == 0 {
 		return nil, errors.New("this plugin has no folder it may download into")
@@ -359,17 +302,12 @@ func (a *App) startPluginDownload(broker *plugin.Broker, notify downloadNotifier
 			}
 		}
 		var err error
-		if want == "" && strings.TrimSpace(req.SHA256URL) != "" {
-			name := req.SHA256Name
-			want, err = resolveExpectedSum(ctx, client, req.SHA256URL, name)
+		if want == "" {
+			want, err = resolveExpectedSum(ctx, client, req.SHA256URL, req.SHA256Name)
 		}
 		if err == nil {
-			if want != "" {
-				_, err = fetch.ResumeDirect(ctx, client, req.URL, dest, req.Size, want, progress,
-					fetch.ResumeOptions{MaxBytes: downloadMaxBytes, StallTimeout: downloadStall})
-			} else {
-				err = downloadPlain(ctx, client, req.URL, dest, req.Size, progress)
-			}
+			_, err = fetch.ResumeDirect(ctx, client, req.URL, dest, req.Size, want, progress,
+				fetch.ResumeOptions{MaxBytes: downloadMaxBytes, StallTimeout: downloadStall})
 		}
 		pluginDownloads.mu.Lock()
 		delete(pluginDownloads.m, id)

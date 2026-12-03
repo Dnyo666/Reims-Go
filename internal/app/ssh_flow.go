@@ -89,6 +89,7 @@ func (a *App) SetVMSSHUserWithDriver(driverID, name, user string) error {
 func (a *App) OpenSSHTerminal(name, user string) error {
 	return a.OpenSSHTerminalWithDriver("", name, user)
 }
+
 // sshTarget is where a VM's SSH server answers: the ssh endpoint the driver
 // reports (a hosted VM may sit on its own address), else the forwarded port.
 func sshTarget(vm driver.VMInfo) (host string, port int, user string, ok bool) {

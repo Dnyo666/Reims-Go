@@ -35,7 +35,7 @@ type VMEndpoint struct {
 
 var (
 	reEndpointHost   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
-	reEndpointUser   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	reEndpointUser   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 	reEndpointDistro = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	reEndpointSerial = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
@@ -46,8 +46,8 @@ func validEndpointHost(host string) bool {
 	if host == "" {
 		return false
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == "" // a zone may hold any character
 	}
 	return reEndpointHost.MatchString(host)
 }

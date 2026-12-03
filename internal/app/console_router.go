@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -98,23 +97,9 @@ func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, ma
 			cleanup()
 			return "", "", nil, err
 		}
-		if res.Path != "" && !strings.EqualFold(filepath.Clean(res.Path), filepath.Clean(path)) {
-			// A driver may pick its own frame file. Accept it only as a plain
-			// file inside the data folder or the system temp folder, and let
-			// it keep the file: only the host's unused temp file goes away.
-			a.mu.Lock()
-			dataRoot := ""
-			if a.cfg != nil {
-				dataRoot = a.cfg.DataRoot
-			}
-			a.mu.Unlock()
-			own := res.Path
-			if !pathInsideAny(own, dataRoot, os.TempDir()) {
-				cleanup()
-				return "", "", nil, fmt.Errorf("driver %q wrote its frame outside the folders the host allows", route.vm.DriverID)
-			}
+		if res.Path != "" && !samePath(res.Path, path) {
 			cleanup()
-			path, cleanup = own, func() {}
+			return "", "", nil, fmt.Errorf("driver %q did not write its frame to the requested path", route.vm.DriverID)
 		}
 		format = strings.ToLower(strings.TrimSpace(res.Format))
 		switch format {

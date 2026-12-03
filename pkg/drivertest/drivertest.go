@@ -175,7 +175,7 @@ type Config struct {
 }
 
 var (
-	validStates = map[string]bool{"stopped": true, "starting": true, "running": true, "stopping": true, "suspended": true, "broken": true}
+	validStates   = map[string]bool{"stopped": true, "starting": true, "running": true, "stopping": true, "suspended": true, "broken": true}
 	endpointKinds = map[string]bool{"ssh": true, "wsl": true, "rdp": true, "vmconnect": true, "adb": true}
 )
 

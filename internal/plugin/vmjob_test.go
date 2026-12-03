@@ -142,6 +142,33 @@ func TestSpawnWithRefTracksVMAndStopsByRef(t *testing.T) {
 	}
 }
 
+func TestConcurrentSpawnsStartOneVM(t *testing.T) {
+	f := newBrokerFixture(t, "test.vmjob.plugin", "test.driver.one")
+	ref := plugin.VMRef{DriverID: "test.driver.one", Name: "race"}
+	errs := make(chan error, 4)
+	for range cap(errs) {
+		go func() {
+			_, err := f.broker.SpawnManagedVMProcessWithRef(context.Background(), "test.vmjob.plugin", ref, f.exe,
+				[]string{"-test.run=^TestHelperVM$"}, "", f.env("sleep"))
+			errs <- err
+		}()
+	}
+	started := 0
+	for range cap(errs) {
+		if err := <-errs; err == nil {
+			started++
+		} else if !strings.Contains(err.Error(), "already running") {
+			t.Skipf("cannot spawn a detached process in this environment: %v", err)
+		}
+	}
+	if started != 1 {
+		t.Fatalf("%d processes started for one VM", started)
+	}
+	if err := f.broker.StopManagedVMProcessByRef("test.vmjob.plugin", ref); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStopManagedVMProcessAllowsImmediateRespawn(t *testing.T) {
 	f := newBrokerFixture(t, "test.vmjob.plugin", "test.driver.one")
 	ref := plugin.VMRef{DriverID: "test.driver.one", Name: "fast-restart"}

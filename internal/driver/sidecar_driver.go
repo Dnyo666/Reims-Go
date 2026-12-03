@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -98,22 +99,22 @@ func (d *SidecarDriver) PasteCombo() string { return d.contrib.PasteCombo }
 func (d *SidecarDriver) Keymap() string     { return d.contrib.Keymap }
 
 var (
-	_ Driver          = (*SidecarDriver)(nil)
-	_ ActionDriver    = (*SidecarDriver)(nil)
-	_ LogDriver       = (*SidecarDriver)(nil)
-	_ PhaseReporter   = (*SidecarDriver)(nil)
-	_ DriverMetadata  = (*SidecarDriver)(nil)
-	_ SnapshotDriver  = (*sidecarSnapshots)(nil)
-	_ CloneDriver     = (*sidecarClones)(nil)
-	_ DiskDriver      = (*sidecarDisks)(nil)
+	_ Driver         = (*SidecarDriver)(nil)
+	_ ActionDriver   = (*SidecarDriver)(nil)
+	_ LogDriver      = (*SidecarDriver)(nil)
+	_ PhaseReporter  = (*SidecarDriver)(nil)
+	_ DriverMetadata = (*SidecarDriver)(nil)
+	_ SnapshotDriver = (*sidecarSnapshots)(nil)
+	_ CloneDriver    = (*sidecarClones)(nil)
+	_ DiskDriver     = (*sidecarDisks)(nil)
 )
 
 func (d *SidecarDriver) ref(name string) VMRef { return VMRef{DriverID: d.contrib.ID, Name: name} }
 
 // normalize pins a VM the Sidecar returned to this driver: its capabilities
-// can only narrow the manifest's, its endpoints must be valid, and the ssh
+// can only narrow the manifest's, invalid endpoints are dropped, and the ssh
 // endpoint and SSH port agree.
-func (d *SidecarDriver) normalize(vm *VMInfo) error {
+func (d *SidecarDriver) normalize(vm *VMInfo) {
 	vm.DriverID = d.contrib.ID
 	if len(vm.Capabilities) == 0 {
 		vm.Capabilities = d.Capabilities()
@@ -126,11 +127,8 @@ func (d *SidecarDriver) normalize(vm *VMInfo) error {
 		}
 		vm.Capabilities = kept
 	}
-	if err := ValidateEndpoints(vm.Endpoints); err != nil {
-		return fmt.Errorf("VM %q of driver %q reports an invalid endpoint: %w", vm.Name, d.contrib.ID, err)
-	}
+	vm.Endpoints = slices.DeleteFunc(vm.Endpoints, func(ep VMEndpoint) bool { return ValidateEndpoint(ep) != nil })
 	SyncSSHEndpoint(vm)
-	return nil
 }
 
 func (d *SidecarDriver) List(ctx context.Context) ([]VMInfo, error) {
@@ -141,9 +139,7 @@ func (d *SidecarDriver) List(ctx context.Context) ([]VMInfo, error) {
 		return nil, err
 	}
 	for i := range resp.VMs {
-		if err := d.normalize(&resp.VMs[i]); err != nil {
-			return nil, err
-		}
+		d.normalize(&resp.VMs[i])
 	}
 	return resp.VMs, nil
 }
@@ -153,9 +149,7 @@ func (d *SidecarDriver) Show(ctx context.Context, name string) (VMInfo, error) {
 	if err := d.sup.Call(ctx, "driver/show", map[string]any{"name": name, "ref": d.ref(name)}, &info); err != nil {
 		return VMInfo{}, err
 	}
-	if err := d.normalize(&info); err != nil {
-		return VMInfo{}, err
-	}
+	d.normalize(&info)
 	return info, nil
 }
 

@@ -25,12 +25,12 @@ import (
 
 // Environment variables that configure the Sidecar process.
 const (
-	EnvMode     = "REIMS_FAKE_DRIVER_MODE"    // "hosted" or "process"
-	EnvDriverID = "REIMS_FAKE_DRIVER_ID"      // default "test.driver.<mode>"
-	EnvRoot     = "REIMS_FAKE_DRIVER_ROOT"    // when set, each VM gets <root>/<name>
-	EnvVMTest   = "REIMS_FAKE_DRIVER_VMTEST"  // test function the VM process runs
-	EnvVMRun    = "REIMS_FAKE_DRIVER_VMRUN"   // set in the VM process
-	EnvVMStop   = "REIMS_FAKE_DRIVER_VMSTOP"  // stop file the VM process watches
+	EnvMode     = "REIMS_FAKE_DRIVER_MODE"   // "hosted" or "process"
+	EnvDriverID = "REIMS_FAKE_DRIVER_ID"     // default "test.driver.<mode>"
+	EnvRoot     = "REIMS_FAKE_DRIVER_ROOT"   // when set, each VM gets <root>/<name>
+	EnvVMTest   = "REIMS_FAKE_DRIVER_VMTEST" // test function the VM process runs
+	EnvVMRun    = "REIMS_FAKE_DRIVER_VMRUN"  // set in the VM process
+	EnvVMStop   = "REIMS_FAKE_DRIVER_VMSTOP" // stop file the VM process watches
 )
 
 type vm struct {

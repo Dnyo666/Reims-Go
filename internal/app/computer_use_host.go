@@ -422,10 +422,15 @@ func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (d
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
 			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if phase, err := pr.Phase(pctx, vm.Name); err == nil {
-				vm.Phase = phase
-			}
+			phase, err := pr.Phase(pctx, vm.Name)
 			cancel()
+			// Only a driver without `driver/phase` has no protected phases; any
+			// other failure must not pass for the normal phase.
+			var rpcErr *plugin.RPCError
+			if err != nil && !(errors.As(err, &rpcErr) && rpcErr.Code == plugin.RPCMethodNotFound) {
+				return driver.VMInfo{}, consoleRoute{}, fmt.Errorf("read the guest phase of %s: %w", vm.Name, err)
+			}
+			vm.Phase = phase
 		}
 	}
 	if phase := computerUseVMPhase(vm); phase != "normal" {

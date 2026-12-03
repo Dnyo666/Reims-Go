@@ -37,26 +37,10 @@ func TestValidateElevationTargetUser(t *testing.T) {
 	}
 }
 
-func TestIsNetAlreadyMemberOutput(t *testing.T) {
-	for _, out := range []string{"System error 1378 has occurred.", "发生系统错误 1378。"} {
-		if !isNetAlreadyMemberOutput(out) {
-			t.Errorf("%q should count as already a member", out)
+func TestRunElevatedActionRejectsUnknownActions(t *testing.T) {
+	for _, action := range []string{"shell.exec", ""} {
+		if res, err := RunElevatedAction(t.Context(), action, ""); err == nil || res.OK {
+			t.Fatalf("action %q outside the whitelist ran: %+v, %v", action, res, err)
 		}
-	}
-	for _, out := range []string{"System error 5 has occurred.", ""} {
-		if isNetAlreadyMemberOutput(out) {
-			t.Errorf("%q should not count as already a member", out)
-		}
-	}
-}
-
-func TestExecuteElevatedActionRejectsUnknownActions(t *testing.T) {
-	res, err := ExecuteElevatedAction(t.Context(), "shell.exec", "")
-	if err == nil || res.OK {
-		t.Fatalf("an action outside the whitelist ran: %+v, %v", res, err)
-	}
-	res, err = RunElevatedAction(t.Context(), "reims-go.exe", "", "")
-	if err == nil || res.OK {
-		t.Fatalf("an empty action ran: %+v, %v", res, err)
 	}
 }

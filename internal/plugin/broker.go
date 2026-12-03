@@ -43,6 +43,8 @@ type Broker struct {
 	// Managed VM processes spawned on behalf of drivers (decoupled from Sidecar Job Object).
 	procs      map[int]*ManagedProcess
 	procsByRef map[string]*ManagedProcess
+	// VMs being spawned right now, so two requests cannot both start one.
+	spawning map[string]bool
 	onNotify   func(pluginID, title, body string)
 	onVMExit   func(driverID, vmName string)
 	onVMState  func(pluginID string, rep ReportedVMState) error
@@ -423,15 +425,29 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	refKey := vmRefMapKey(driverID, vmName)
 	if driverID != "" && vmName != "" {
 		b.mu.Lock()
-		cur := b.procsByRef[refKey]
-		b.mu.Unlock()
-		if cur != nil {
+		busy := b.spawning[refKey]
+		if cur := b.procsByRef[refKey]; cur != nil && !busy {
 			select {
 			case <-cur.done:
 			default:
-				return 0, fmt.Errorf("VM %q of driver %q is already running", vmName, driverID)
+				busy = true
 			}
 		}
+		if !busy {
+			if b.spawning == nil {
+				b.spawning = map[string]bool{}
+			}
+			b.spawning[refKey] = true
+		}
+		b.mu.Unlock()
+		if busy {
+			return 0, fmt.Errorf("VM %q of driver %q is already running", vmName, driverID)
+		}
+		defer func() {
+			b.mu.Lock()
+			delete(b.spawning, refKey)
+			b.mu.Unlock()
+		}()
 	}
 	build := func(breakaway bool) *exec.Cmd {
 		cmd := exec.Command(exePath, args...)

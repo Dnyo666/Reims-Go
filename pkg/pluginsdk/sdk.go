@@ -452,8 +452,9 @@ func (s *Server) MaterializeSecret(ctx context.Context, req MaterializeSecretReq
 // DownloadRequest asks the host to download URL to Dest. The plugin must
 // declare a `net:` permission for the URL's origin (HTTPS, or HTTP for
 // loopback). Dest is relative to the plugin's data folder, or an absolute path
-// inside it or inside a VM root the plugin's driver declared. SHA256 (or
-// SHA256URL with SHA256Name selecting a line) makes the host verify the file.
+// inside it or inside a VM root the plugin's driver declared. The host verifies
+// every file, so SHA256 or SHA256URL (with SHA256Name selecting a line) is
+// required.
 type DownloadRequest struct {
 	URL        string `json:"url"`
 	SHA256     string `json:"sha256,omitempty"`
@@ -500,7 +501,6 @@ type ElevationResult struct {
 	ExitCode       int    `json:"exit_code,omitempty"`
 	RebootRequired bool   `json:"reboot_required,omitempty"`
 	LogoffRequired bool   `json:"logoff_required,omitempty"`
-	Error          string `json:"error,omitempty"`
 }
 
 // RequestElevation asks the host to run one whitelisted Windows elevation

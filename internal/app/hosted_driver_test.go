@@ -24,12 +24,12 @@ func TestHelperFakeDriver(t *testing.T) { fakedriver.MaybeServe() }
 func TestHelperFakeVM(t *testing.T)     { fakedriver.MaybeRunVM() }
 
 type twoDriverApp struct {
-	app                    *App
-	hosted, process        driver.Driver
-	hostedRef, processRef  driver.VMRef
-	harness                *fakedriver.Harness
-	svc                    *lifecycle.Service
-	hostedDir, processDir  string
+	app                   *App
+	hosted, process       driver.Driver
+	hostedRef, processRef driver.VMRef
+	harness               *fakedriver.Harness
+	svc                   *lifecycle.Service
+	hostedDir, processDir string
 }
 
 func newTwoDriverApp(t *testing.T) *twoDriverApp {
