@@ -270,6 +270,10 @@ export function GetVMDriveShareSettings(arg1) {
   return window['go']['app']['App']['GetVMDriveShareSettings'](arg1);
 }
 
+export function GetVMEndpointCommandWithDriver(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetVMEndpointCommandWithDriver'](arg1, arg2, arg3);
+}
+
 export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
@@ -300,6 +304,10 @@ export function GetVMPluginSettings(arg1) {
 
 export function GetVMSMBIOS(arg1) {
   return window['go']['app']['App']['GetVMSMBIOS'](arg1);
+}
+
+export function GetVMNoteWithDriver(arg1, arg2) {
+  return window['go']['app']['App']['GetVMNoteWithDriver'](arg1, arg2);
 }
 
 export function GetVMSSHUser(arg1) {
@@ -434,6 +442,10 @@ export function OpenURL(arg1) {
   return window['go']['app']['App']['OpenURL'](arg1);
 }
 
+export function OpenVMEndpointWithDriver(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['OpenVMEndpointWithDriver'](arg1, arg2, arg3, arg4);
+}
+
 export function OpenVMFolder(arg1) {
   return window['go']['app']['App']['OpenVMFolder'](arg1);
 }
@@ -528,6 +540,10 @@ export function ResizeVMDisk(arg1, arg2) {
 
 export function ResizeVMDiskWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['ResizeVMDiskWithDriver'](arg1, arg2, arg3);
+}
+
+export function ResolveElevationRequest(arg1, arg2) {
+  return window['go']['app']['App']['ResolveElevationRequest'](arg1, arg2);
 }
 
 export function RestartVM(arg1) {
@@ -646,6 +662,10 @@ export function SetVMNote(arg1, arg2) {
   return window['go']['app']['App']['SetVMNote'](arg1, arg2);
 }
 
+export function SetVMNoteWithDriver(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMNoteWithDriver'](arg1, arg2, arg3);
+}
+
 export function SetVMSSHUser(arg1, arg2) {
   return window['go']['app']['App']['SetVMSSHUser'](arg1, arg2);
 }
@@ -722,8 +742,16 @@ export function TypeClipboard(arg1) {
   return window['go']['app']['App']['TypeClipboard'](arg1);
 }
 
+export function TypeClipboardWithDriver(arg1, arg2) {
+  return window['go']['app']['App']['TypeClipboardWithDriver'](arg1, arg2);
+}
+
 export function TypeText(arg1, arg2) {
   return window['go']['app']['App']['TypeText'](arg1, arg2);
+}
+
+export function TypeTextWithDriver(arg1, arg2, arg3) {
+  return window['go']['app']['App']['TypeTextWithDriver'](arg1, arg2, arg3);
 }
 
 export function UpgradeDiskToNVMe(arg1) {
