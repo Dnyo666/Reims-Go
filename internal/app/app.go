@@ -133,6 +133,7 @@ type App struct {
 	trayIcon       []byte                   // embedded PNG passed in from package main
 	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
 	pluginMgr      *plugin.Manager
+	pluginFiles    map[string]pluginFileGrant
 	pluginMarket   *plugin.MarketClient
 	controlServer  *control.Server
 	driverRouter   *driver.Router
@@ -189,6 +190,7 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		pollWake:       make(chan struct{}, 1),
 		diskPaths:      make(map[string]cachedDiskPath),
 		procSamples:    make(map[string]host.ProcessSample),
+		pluginFiles:    make(map[string]pluginFileGrant),
 		uiHealth:       uiHealthState{windowHidden: launch.Background},
 		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
@@ -1010,7 +1012,9 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
+	a.pluginFiles = make(map[string]pluginFileGrant)
 	a.mu.Unlock()
+	cancelPluginTasks("")
 }
 
 func (a *App) SetDataRoot(dir string) error {
@@ -1038,10 +1042,9 @@ func (a *App) SetDataRoot(dir string) error {
 	}
 	a.mu.Unlock()
 
-	for _, t := range tasks.list() {
-		if t.Status == TaskRunning {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
-		}
+	// Plugin tasks do not block the switch; resetDataRootCaches cancels them.
+	if hostTaskRunning() {
+		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
 
 	dir = strings.TrimSpace(dir)

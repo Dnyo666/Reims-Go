@@ -53,6 +53,8 @@ interface Props {
   themeMode: ThemeMode
   canLight?: boolean
   canDark?: boolean
+  /** Plugin views declared for this page. */
+  pluginViews?: { id: string; title: string; badge?: string; onOpen: () => void }[]
   onThemeMode: (mode: ThemeMode) => void
   onSetLocale: (l: Locale) => void
   onRefresh: () => void
@@ -60,7 +62,7 @@ interface Props {
 }
 
 export const AppSettingsPage: React.FC<Props> = ({
-  state, locale, locales, themeMode, canLight = true, canDark = true, onThemeMode, onSetLocale, onRefresh, onError,
+  state, locale, locales, themeMode, canLight = true, canDark = true, pluginViews = [], onThemeMode, onSetLocale, onRefresh, onError,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const { host, config, optimizations } = state
@@ -486,6 +488,27 @@ export const AppSettingsPage: React.FC<Props> = ({
           </div>
         </div>
       </section>
+
+      {pluginViews.length > 0 && (
+        <section className="section">
+          <div className="section-title">{tr('sidebarPlugins')}</div>
+          <div className="list">
+            {pluginViews.map((view) => (
+              <div className="row" key={view.id}>
+                <div className="row-main">
+                  <div className="row-title">
+                    {view.title}
+                    {view.badge && <span className="badge rg-p-badge badge-idle">{view.badge}</span>}
+                  </div>
+                </div>
+                <div className="row-right">
+                  <Button aria-label={`${tr('open')} ${view.title}`} onClick={view.onOpen}>{tr('open')}</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

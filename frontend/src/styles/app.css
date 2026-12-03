@@ -283,6 +283,12 @@ h1, h2, h3, p { margin: 0; }
   display: grid; place-items: center; color: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
+.plugin-view-icon {
+  display: block; width: 13px; height: 13px; background: currentColor;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: center; mask-position: center;
+  -webkit-mask-size: contain; mask-size: contain;
+}
 /* A VM's macOS version artwork (VersionArt) as its icon. */
 .nav-icon-art { overflow: hidden; background: #8d95a9; }
 .nav-icon-art svg { width: 100%; height: 100%; display: block; }

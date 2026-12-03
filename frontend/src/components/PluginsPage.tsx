@@ -7,7 +7,7 @@ import '../i18n/domains/plugins.gen'
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import {
-  ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport,
+  ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport, ViewContribution,
 } from '../types'
 import { Button, IconButton, Tip } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
@@ -32,6 +32,8 @@ interface Props {
   onThemeChanged?: () => void
   /** Switches the app language (used after enabling a language pack). */
   onLocaleSwitch?: (l: Locale) => void
+  onOpenView?: (view: ViewContribution, vm?: string) => void
+  onNavigate?: (target: { page?: string; vm?: string }) => void
 }
 
 // VM-only settings are edited in each VM's settings.
@@ -46,7 +48,7 @@ function hasAppSettings(p: PluginInfo): boolean {
 
 /** Top-level Plugins & Themes management page. */
 export const PluginsPage: React.FC<Props> = ({
-  locale, appearance, safeMode, onRefresh, onError, onThemeChanged, onLocaleSwitch,
+  locale, appearance, safeMode, onRefresh, onError, onThemeChanged, onLocaleSwitch, onOpenView, onNavigate,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [activeTab, setActiveTab] = useState<'installed' | 'market'>('installed')
@@ -791,6 +793,8 @@ export const PluginsPage: React.FC<Props> = ({
               panel={panel}
               assetToken={contribs.asset_token!}
               appearance={appearance}
+              onOpenView={onOpenView}
+              onNavigate={onNavigate}
             />
           ))}
         </section>

@@ -614,11 +614,15 @@ func computerUseVMPhase(vm driver.VMInfo) string {
 	return "normal"
 }
 
+// computerUseAccessSetting records the user's per-VM consent. Only the host
+// settings UI may write it; the plugin bridge rejects it.
+const computerUseAccessSetting = "allow_ai_access"
+
 func computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
 	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
 		return false
 	}
-	return mgr.SavedBoolSetting(pluginID, vmKey, "allow_ai_access")
+	return mgr.SavedBoolSetting(pluginID, vmKey, computerUseAccessSetting)
 }
 
 // resolveComputerUseVMInfo accepts the bare VM name used by the UI and the

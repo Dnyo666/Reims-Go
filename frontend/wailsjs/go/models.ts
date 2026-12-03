@@ -250,6 +250,7 @@ export namespace app {
 	    settings_pages?: plugin.SettingsPageContribution[];
 	    status_items?: plugin.StatusItemContribution[];
 	    panels?: plugin.PanelContribution[];
+	    views?: plugin.ViewContribution[];
 	    image_sources?: plugin.ImageSourceContribution[];
 	    vm_templates?: plugin.VMTemplateContribution[];
 	    themes?: plugin.ThemeContribution[];
@@ -272,6 +273,7 @@ export namespace app {
 	        this.settings_pages = this.convertValues(source["settings_pages"], plugin.SettingsPageContribution);
 	        this.status_items = this.convertValues(source["status_items"], plugin.StatusItemContribution);
 	        this.panels = this.convertValues(source["panels"], plugin.PanelContribution);
+	        this.views = this.convertValues(source["views"], plugin.ViewContribution);
 	        this.image_sources = this.convertValues(source["image_sources"], plugin.ImageSourceContribution);
 	        this.vm_templates = this.convertValues(source["vm_templates"], plugin.VMTemplateContribution);
 	        this.themes = this.convertValues(source["themes"], plugin.ThemeContribution);
@@ -2160,6 +2162,52 @@ export namespace plugin {
 	        this.title = this.convertValues(source["title"], LocalizedText);
 	        this.entry = source["entry"];
 	        this.height = source["height"];
+	        this.pluginId = source["pluginId"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ViewContribution {
+	    id: string;
+	    title: LocalizedText;
+	    icon?: string;
+	    location: string;
+	    entry: string;
+	    order?: number;
+	    when?: string;
+	    minWidth?: number;
+	    pluginId?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ViewContribution(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.icon = source["icon"];
+	        this.location = source["location"];
+	        this.entry = source["entry"];
+	        this.order = source["order"];
+	        this.when = source["when"];
+	        this.minWidth = source["minWidth"];
 	        this.pluginId = source["pluginId"];
 	    }
 
