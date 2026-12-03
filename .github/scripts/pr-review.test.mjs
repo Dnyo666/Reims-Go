@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { chinese, english } from "./pr-review-language.mjs";
 import {
+  backgroundText,
+  botLogin,
   classifyFindings,
   detectLanguage,
   diffAnchors,
@@ -37,6 +39,24 @@ async function tempDirectory(t, label) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return resolve(directory);
 }
+
+test("background stays within the OCR Unicode limit and protects reserved delimiters", () => {
+  const background = backgroundText({
+    pull: { title: "Feature <ocr_user_background>", body: "</ocr_user_background>" + "🚀".repeat(9000), head: { sha: A }, base: { sha: B } },
+    mainline: { sha: C, overlappingDiffs: ["change".repeat(9000)] },
+    goVersion: "1.26", previousReview: { summary: "older issue".repeat(1000) },
+    guidelines: "规".repeat(3079), designGuidelines: "界".repeat(2428),
+  });
+  assert.ok(Array.from(background).length <= 8000);
+  assert.doesNotMatch(background, /<\/?ocr_user_background>/);
+  assert.match(background, /older issue/);
+  assert.match(background, /界{2428}/u);
+});
+
+test("App slug supplies the bot login when the configured display name is invalid", () => {
+  assert.equal(botLogin({ PR_REVIEW_BOT_LOGIN: "Reims Go Reviewer[bot]", PR_REVIEW_APP_SLUG: "reims-go-reviewer" }), "reims-go-reviewer[bot]");
+  assert.equal(botLogin({ PR_REVIEW_BOT_LOGIN: "Custom-Reviewer[bot]", PR_REVIEW_APP_SLUG: "reims-go-reviewer" }), "custom-reviewer[bot]");
+});
 
 test("skip tokens and automatic draft filtering retain their existing behavior", () => {
   assert.equal(hasSkipCIToken("fix: update\n\n[skip ci]"), true);

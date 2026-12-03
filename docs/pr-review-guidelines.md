@@ -84,7 +84,7 @@ OCR 输出中的 `critical`、`high`、`medium` 且非 style/documentation 问�
 | Secret | `OCR_APP_ID` | 独立审核 GitHub App 的 App ID。 |
 | Secret | `OCR_APP_PRIVATE_KEY` | 独立审核 GitHub App 的私钥。 |
 | Secret | `PR_REVIEW_LLM_KEY` | 模型 API Key。使用默认端点时填写 GLM Coding Plan 的 Key。 |
-| Variable（可选） | `PR_REVIEW_BOT_LOGIN` | App 的 bot 登录名，默认 `reims-go-ocr[bot]`；实际 slug 不同时必须改为 App 的登录名。 |
+| Variable（可选） | `PR_REVIEW_BOT_LOGIN` | 覆盖 App 的 bot 登录名，格式为 `<app-slug>[bot]`。默认从签发令牌的 App 获取。 |
 | Variable（可选） | `PR_REVIEW_LLM_BASE_URL` | HTTPS API Base URL，默认 `https://open.bigmodel.cn/api/anthropic`。脚本按协议补全 `/v1/messages`、`/chat/completions` 或 `/responses`，拒绝凭据、查询参数和非 HTTPS 地址。 |
 | Variable（可选） | `PR_REVIEW_LLM_MODEL` | 模型 ID，默认 `glm-5.4`。 |
 | Variable（可选） | `PR_REVIEW_LLM_PROTOCOL` | `anthropic`、`openai` 或 `openai-responses`，默认 `anthropic`。 |

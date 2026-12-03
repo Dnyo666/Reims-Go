@@ -77,7 +77,8 @@ jobs:
         env:
           PR_REVIEW_OCR_BIN: ${{ runner.temp }}/ocr-bin/ocr
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_REVIEW_BOT_LOGIN: ${{ vars.PR_REVIEW_BOT_LOGIN || 'reims-go-ocr[bot]' }}
+          PR_REVIEW_BOT_LOGIN: ${{ vars.PR_REVIEW_BOT_LOGIN }}
+          PR_REVIEW_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           PR_REVIEW_LLM_KEY: ${{ secrets.PR_REVIEW_LLM_KEY }}
           PR_REVIEW_LLM_BASE_URL: ${{ vars.PR_REVIEW_LLM_BASE_URL || 'https://open.bigmodel.cn/api/anthropic' }}
           PR_REVIEW_LLM_MODEL: ${{ vars.PR_REVIEW_LLM_MODEL || 'glm-5.4' }}
