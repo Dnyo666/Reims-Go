@@ -780,6 +780,7 @@ export namespace config {
 	    sync_host_memory_smbios?: boolean;
 	    host_dns_mode?: string;
 	    host_dns_doh_url?: string;
+	    enable_hypervisor_switch?: boolean;
 
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -798,6 +799,7 @@ export namespace config {
 	        this.sync_host_memory_smbios = source["sync_host_memory_smbios"];
 	        this.host_dns_mode = source["host_dns_mode"];
 	        this.host_dns_doh_url = source["host_dns_doh_url"];
+	        this.enable_hypervisor_switch = source["enable_hypervisor_switch"];
 	    }
 	}
 
@@ -1274,6 +1276,10 @@ export namespace host {
 	    free_disk_gb: number;
 	    whpx: string;
 	    whpx_caps: WHPXCapabilities;
+	    firmware_virt_enabled?: boolean;
+	    hvci_enabled?: boolean;
+	    vbs_running?: boolean;
+	    pending_hypervisor_boot?: string;
 	    needs_cold_reboot_workaround: boolean;
 	    gpus: GPUInfo[];
 	    vulkan_probe_error?: string;
@@ -1324,6 +1330,10 @@ export namespace host {
 	        this.free_disk_gb = source["free_disk_gb"];
 	        this.whpx = source["whpx"];
 	        this.whpx_caps = this.convertValues(source["whpx_caps"], WHPXCapabilities);
+	        this.firmware_virt_enabled = source["firmware_virt_enabled"];
+	        this.hvci_enabled = source["hvci_enabled"];
+	        this.vbs_running = source["vbs_running"];
+	        this.pending_hypervisor_boot = source["pending_hypervisor_boot"];
 	        this.needs_cold_reboot_workaround = source["needs_cold_reboot_workaround"];
 	        this.gpus = this.convertValues(source["gpus"], GPUInfo);
 	        this.vulkan_probe_error = source["vulkan_probe_error"];

@@ -762,6 +762,9 @@ func (a *App) GetState() AppState {
 	a.mu.Unlock()
 
 	rep := host.Inspect(cfgCopy.DataRoot)
+	if needsSetup || rootStatus.ReadOnly {
+		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
+	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active, _ := rt.ResolveActive(&cfgCopy)
 	// The poller's list (≤ polledMaxAge old, and invalidated by wakePoll after
@@ -1027,6 +1030,7 @@ func (a *App) SetDataRoot(dir string) error {
 	curAppUpdateChannel := a.cfg.AppUpdateChannel
 	curMinToTray := a.cfg.MinimizeToTray
 	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
+	curEnableHvSwitch := a.cfg.EnableHypervisorSwitch
 	curHostDNS := a.hostDNSConfigLocked()
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
@@ -1072,6 +1076,7 @@ func (a *App) SetDataRoot(dir string) error {
 		nextCfg.AppUpdateChannel = curAppUpdateChannel
 		nextCfg.MinimizeToTray = curMinToTray
 		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
+		nextCfg.EnableHypervisorSwitch = curEnableHvSwitch
 		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
 	}
 	if err := nextCfg.EnsureDirs(); err != nil {
@@ -1125,11 +1130,6 @@ func (a *App) PickFile(title, pattern string) (string, error) {
 		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
 	}
 	return wailsRuntime.OpenFileDialog(a.ctx, opts)
-}
-
-func (a *App) EnableWHPX() error {
-	a.emitLog("host", "Requesting Windows UAC to enable HypervisorPlatform...")
-	return host.EnableWHPXElevated()
 }
 
 // OpenProcessorScheduling opens Windows' Performance Options as administrator
