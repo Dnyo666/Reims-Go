@@ -130,6 +130,7 @@ FOLDER_MODE_DIR="$APP_DIR/folder_modes"
 FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 TMP_DIR="$PWD/tmp"
 REIMS_HOST_URL=http://stub:19847
+keymap_active=false
 sync_keymap_carrier() { :; }
 REIMS_TOKEN=token
 REIMS_VM=mac

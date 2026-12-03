@@ -889,7 +889,7 @@ func (s *Server) Status(vmName string, maxAge time.Duration) GuestStatus {
 		HostDNSActive:       dnsReported && vm.hostDNSActive,
 		HostDNSReported:     dnsReported,
 		HostDNSConfigStale:  dnsReported && vm.hostDNSConfigStale,
-		KeymapActive:        freshStatus && vm.keymapCarrierEnabled && vm.keymapActive,
+		KeymapActive:        connected && !vm.lastStatus.IsZero() && vm.keymapCarrierEnabled && vm.keymapActive,
 		Connected:           connected,
 		MountMode:           vm.mountMode,
 		PreventSleep:        vm.preventSleep,
@@ -1099,6 +1099,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if cur := s.vms[vm.key]; cur != nil && cur.token == vm.token {
 		now := time.Now()
 		active := cur.keymapCarrierEnabled && req.KeymapActive && req.AgentVersion >= KeymapAgentVersion
+		// Authentication already refreshed lastSeen. A gap in status reports
+		// also covers reconnects where the reported mapping did not change.
 		if cur.keymapActive != active || now.Sub(cur.lastStatus) > 30*time.Second {
 			notify = s.onStatusChange
 		}

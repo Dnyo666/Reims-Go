@@ -1451,6 +1451,7 @@ a%23note.txt'
     clipboard_worker)
         text_input_loop() { :; }
         drop_events_loop() { :; }
+        file_sync_loop() { :; }
         load_conf() { :; }
         sync_clipboard() { printf 'clip\n' >> calls; exit; }
         apply_host_config() { :; }

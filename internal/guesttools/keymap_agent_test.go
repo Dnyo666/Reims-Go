@@ -26,6 +26,67 @@ func TestGuestAgentKeymapScript(t *testing.T) {
 	if start < 0 || end <= start || !strings.Contains(agent, `"agent_version\":`+strconv.Itoa(CurrentAgentVersion)+`,\"keymap_active\":$keymap_active`) {
 		t.Fatal("missing guest keymap script or current agent version in status")
 	}
+	t.Run("config_reports_keymap_before_mounts", func(t *testing.T) {
+		lockShellFixture(t)
+		fixture := keymapShellFixture + strings.ReplaceAll(agent[start:end], "/usr/bin/hidutil", "hidutil") +
+			scriptSection(t, agent, "apply_host_config() {", "\nreport_status() {") + `
+REIMS_HOST_URL=http://stub
+REIMS_TOKEN=token
+TMP_DIR=.
+curl() { printf '{"keymap_carrier_enabled":%s}' "$enabled"; }
+sync_window_reporter() { :; }
+sync_timezone() { :; }
+report_status() { printf 'status %s\n' "$keymap_active"; }
+sync_drive_mounts() { printf 'drives\n'; }
+sync_folder_mounts() { printf 'folders\n'; }
+enabled=true
+apply_host_config
+apply_host_config
+enabled=false
+apply_host_config
+`
+		cmd := exec.Command(sh, "-s")
+		cmd.Dir = t.TempDir()
+		cmd.Stdin = strings.NewReader(fixture)
+		const want = "status true\ndrives\nfolders\ndrives\nfolders\nstatus false\ndrives\nfolders\n"
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("config order = %q, %v; want %q", out, err, want)
+		}
+	})
+	t.Run("file_sync_worker", func(t *testing.T) {
+		lockShellFixture(t)
+		cleanup := scriptSection(t, agent, "\ncleanup() {", "\ntrap cleanup EXIT")
+		startup := scriptSection(t, agent, "\ntext_input_loop &", "\nwhile :; do")
+		_, main, _ := strings.Cut(agent, startup)
+		if !strings.Contains(startup, "file_sync_loop &\nFILE_SYNC_PID=$!") ||
+			!strings.Contains(cleanup, `kill "$FILE_SYNC_PID"`) || strings.Contains(main, "sync_files") ||
+			!strings.Contains(main, `mv -f "$TMP_DIR/mount_mode.tmp" "$TMP_DIR/mount_mode"`) {
+			t.Fatal("file sync must run in a background worker with mount mode updates and cleanup")
+		}
+		fixture := "set -eu\n" + scriptSection(t, agent, "file_sync_loop() {", "\ntext_input_loop &") + `
+TMP_DIR=.
+polls=0
+load_conf() { printf 'config\n'; }
+sync_files() { printf 'sync\n'; }
+sleep() {
+    [ "$1" = 4 ]
+    polls=$((polls + 1))
+    case "$polls" in
+        1) printf 'webdav\n' > mount_mode ;;
+        2) printf 'sync\n' > mount_mode ;;
+        3) printf 'webdav\n' > mount_mode ;;
+        4) exit ;;
+    esac
+}
+file_sync_loop
+`
+		cmd := exec.Command(sh, "-s")
+		cmd.Dir = t.TempDir()
+		cmd.Stdin = strings.NewReader(fixture)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "config\nsync\n" {
+			t.Fatalf("worker should sync only in fallback mode: %q, %v", out, err)
+		}
+	})
 	for _, input := range []string{"(null)", "(\n)", "({ HIDKeyboardModifierMappingSrc = 30064771184; HIDKeyboardModifierMappingDst = 30064771299; })"} {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
@@ -122,6 +183,7 @@ PATH="/usr/bin:/bin:$PATH"
 CAFFEINATE_PID=
 TEXT_INPUT_PID=
 CLIPBOARD_PID=
+FILE_SYNC_PID=
 INJECT_LOCK=./injecting
 keymap_active=false
 keymap_applied=false
@@ -165,12 +227,8 @@ func TestKeymapCarrierStatusHandshake(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"keymap_carrier_enabled":true`) {
 		t.Fatalf("guest config = %s", w.Body)
 	}
-	for _, body := range []string{
-		`{"agent_version":9,"keymap_active":true}`,
-		`{"agent_version":10,"keymap_active":true}`,
-		`{"agent_version":10,"keymap_active":true}`,
-		`{"agent_version":10,"keymap_active":false}`,
-	} {
+	postStatus := func(body string) {
+		t.Helper()
 		req := httptest.NewRequest("POST", "/v1/status", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer token")
 		w := httptest.NewRecorder()
@@ -179,7 +237,48 @@ func TestKeymapCarrierStatusHandshake(t *testing.T) {
 			t.Fatalf("status = %d: %s", w.Code, w.Body)
 		}
 	}
+	for _, body := range []string{
+		`{"agent_version":9,"keymap_active":true}`,
+		`{"agent_version":10,"keymap_active":true}`,
+		`{"agent_version":10,"keymap_active":true}`,
+		`{"agent_version":10,"keymap_active":false}`,
+	} {
+		postStatus(body)
+	}
 	if len(statuses) != 3 || statuses[0] || !statuses[1] || statuses[2] {
 		t.Fatalf("callbacks = %v", statuses)
 	}
+
+	const active = `{"agent_version":10,"keymap_active":true}`
+	const inactive = `{"agent_version":10,"keymap_active":false}`
+	const maxAge = 30 * time.Second
+	check := func(connected, keymapActive bool) {
+		t.Helper()
+		got := srv.Status("mac", maxAge)
+		if got.Connected != connected || got.KeymapActive != keymapActive {
+			t.Fatalf("connected/keymap active = %t/%t, want %t/%t", got.Connected, got.KeymapActive, connected, keymapActive)
+		}
+	}
+	postStatus(active)
+	vm := srv.vms[normalizeVMRegistryKey("mac")]
+	vm.lastStatus = time.Now().Add(-2 * time.Minute)
+	srv.touchLastSeen("mac")
+	check(true, true)
+
+	vm.lastSeen = vm.lastStatus
+	check(false, false)
+	statuses = nil
+	postStatus(active)
+	check(true, true)
+	postStatus(inactive)
+	check(true, false)
+	if len(statuses) != 2 || !statuses[0] || statuses[1] {
+		t.Fatalf("callbacks after reconnect and disable = %v", statuses)
+	}
+
+	postStatus(active)
+	srv.SetKeymapCarrier("mac", false)
+	check(true, false)
+	srv.SetKeymapCarrier("mac", true)
+	check(true, false)
 }
