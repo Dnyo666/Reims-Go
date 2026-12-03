@@ -42,7 +42,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description
           </div>
           <div className="dialog-foot">
             <Alert.Cancel asChild><Button>{cancelLabel}</Button></Alert.Cancel>
-            <Alert.Action asChild><Button variant={tone === 'danger' ? 'danger' : 'primary'} onClick={onConfirm}>{confirmLabel}</Button></Alert.Action>
+            <Alert.Action asChild onClick={onConfirm}><Button variant={tone === 'danger' ? 'danger' : 'primary'}>{confirmLabel}</Button></Alert.Action>
           </div>
         </Alert.Content>
       </Alert.Portal>

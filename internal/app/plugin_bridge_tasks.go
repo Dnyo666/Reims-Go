@@ -81,12 +81,12 @@ func (a *App) panelTaskCall(mgr *plugin.Manager, pluginID, method string, params
 			}
 			cancelable = value
 		}
-		id := ""
-		var cancel context.CancelFunc
-		if cancelable {
-			cancel = func() { tasks.finish(id, "", context.Canceled) }
-		}
-		id = tasks.start(pluginTaskKind(pluginID), subject, vm, cancel)
+		id := tasks.startWithCancelFactory(pluginTaskKind(pluginID), subject, vm, "", "", "", func(id string) context.CancelFunc {
+			if !cancelable {
+				return nil
+			}
+			return func() { tasks.finish(id, "", context.Canceled) }
+		})
 		task, _ := tasks.get(id)
 		return task, nil
 	case "task.update":

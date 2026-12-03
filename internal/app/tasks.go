@@ -80,9 +80,14 @@ func (m *taskManager) start(kind, subject, vm string, cancel context.CancelFunc)
 }
 
 func (m *taskManager) startWithInstaller(kind, subject, vm, installerKind, installerVersion, installerPhase string, cancel context.CancelFunc) string {
+	return m.startWithCancelFactory(kind, subject, vm, installerKind, installerVersion, installerPhase, func(string) context.CancelFunc { return cancel })
+}
+
+func (m *taskManager) startWithCancelFactory(kind, subject, vm, installerKind, installerVersion, installerPhase string, makeCancel func(string) context.CancelFunc) string {
 	m.mu.Lock()
 	m.seq++
 	id := fmt.Sprintf("%s-%d", kind, m.seq)
+	cancel := makeCancel(id)
 	now := time.Now().UnixMilli()
 	step := ""
 	if installerPhase == TaskPhaseQueued {
