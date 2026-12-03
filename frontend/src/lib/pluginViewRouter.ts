@@ -67,11 +67,12 @@ export function prunePluginViews(
   validVM: (vm: string | undefined) => boolean,
   available: (route: PluginViewRoute) => boolean = () => true,
 ): PluginViewState {
-  const valid = (route: PluginViewRoute) => validViews.has(pluginViewKey(route)) && (route.location !== 'vm.tab' || validVM(route.vm)) && available(route)
-  const route = state.route && valid(state.route) ? state.route : null
+  const valid = (route: PluginViewRoute) => validViews.has(pluginViewKey(route)) && (!route.vm || validVM(route.vm))
+  const usable = (route: PluginViewRoute) => valid(route) && available(route)
+  const route = state.route && usable(state.route) ? state.route : null
   return {
     route,
     dialogs: state.dialogs.filter(valid),
-    returnStack: route ? state.returnStack.filter(valid) : [],
+    returnStack: route ? state.returnStack.filter(usable) : [],
   }
 }

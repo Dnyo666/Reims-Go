@@ -4,7 +4,13 @@ export type PluginHostEventListener = (event: PluginHostEvent, data: unknown) =>
 const listeners = new Set<PluginHostEventListener>()
 
 export function publishPluginHostEvent(event: PluginHostEvent, data: unknown): void {
-  for (const listener of [...listeners]) listener(event, data)
+  for (const listener of [...listeners]) {
+    try {
+      listener(event, data)
+    } catch (error) {
+      console.warn('[plugin] could not deliver host event:', event, error)
+    }
+  }
 }
 
 export function subscribePluginHostEvents(listener: PluginHostEventListener): () => void {
