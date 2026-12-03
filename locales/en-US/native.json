@@ -318,6 +318,7 @@
   "err.app_window_pointer": "Enable the USB tablet for {name} and try again",
   "err.app_window_no_window": "Open a foreground app on the single-display desktop of {name} and try again",
   "err.app_window_capture": "Could not capture the app window in {name}",
+  "tray.notify.app_window_paste_retry": "Clipboard is still syncing. Try pasting again",
   "err.vm_window_not_found": "Couldn’t find the display window for {name}",
   "err.fullscreen_failed": "Couldn’t toggle full screen for {name}",
   "err.guest_tools_disabled": "Guest Tools Transport is turned off on the Plugins page; turn it on to use clipboard, shared folders and keep-awake",

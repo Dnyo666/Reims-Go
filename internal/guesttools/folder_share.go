@@ -22,8 +22,9 @@ const ClipboardReliabilityAgentVersion = 14
 const ClipboardFilesAgentVersion = 15
 const BidirectionalClipboardFilesAgentVersion = 16
 const WindowReportAgentVersion = 17
+const PasteReadyAgentVersion = 18
 
-const CurrentAgentVersion = WindowReportAgentVersion
+const CurrentAgentVersion = PasteReadyAgentVersion
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

@@ -13,6 +13,90 @@ import (
 
 type captureConsole struct{ Console }
 
+type pasteConsole struct {
+	Console
+	sent chan string
+}
+
+func (c pasteConsole) SendKey(_ context.Context, _, key string, down bool) error {
+	if down {
+		c.sent <- key
+	}
+	return nil
+}
+
+func (c pasteConsole) ReleaseInputs(context.Context, string, []string, []string) error {
+	c.sent <- "released"
+	return nil
+}
+
+func TestPasteWaitsForClipboardAndCancelsOnBlur(t *testing.T) {
+	for _, name := range []string{"applied", "blur"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			window := guesttools.ActiveWindow{ID: 1}
+			ready, entered := make(chan struct{}), make(chan struct{})
+			console := pasteConsole{sent: make(chan string, 8)}
+			s := &session{
+				SessionOptions: SessionOptions{
+					Console: console,
+					Window:  func(time.Duration) (guesttools.ActiveWindow, bool) { return window, true },
+					PrepareClipboard: func(ctx context.Context) (func(), error) {
+						close(entered)
+						select {
+						case <-ready:
+							return func() {}, nil
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					},
+				},
+				id: 1, tag: 1, mapping: frameMapping{window: window}, lastFrame: time.Now(),
+			}
+			queue := &inputQueue{ready: make(chan struct{}, 1)}
+			done := make(chan error, 1)
+			go func() { done <- s.forwardInput(ctx, queue) }()
+			defer func() {
+				cancel()
+				<-done
+			}()
+
+			queue.push(ViewerEvent{Kind: ViewerFocus, Down: true})
+			queue.push(ViewerEvent{Kind: ViewerKey, FrameTag: 1, VirtualKey: 0x11, Down: true})
+			queue.push(ViewerEvent{Kind: ViewerKey, FrameTag: 1, VirtualKey: 'V', Down: true})
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("clipboard wait did not start")
+			}
+			if key := <-console.sent; key != "meta_l" {
+				t.Fatalf("first key = %q", key)
+			}
+			select {
+			case key := <-console.sent:
+				t.Fatalf("forwarded %q before clipboard changed", key)
+			default:
+			}
+			want := "v"
+			if name == "blur" {
+				queue.push(ViewerEvent{Kind: ViewerFocus})
+				want = "released"
+			} else {
+				close(ready)
+			}
+			select {
+			case key := <-console.sent:
+				if key != want {
+					t.Fatalf("event = %q, want %q", key, want)
+				}
+			case <-ctx.Done():
+				t.Fatalf("did not receive %q", want)
+			}
+		})
+	}
+}
+
 func TestInputQueueKeepsClickBetweenMoves(t *testing.T) {
 	q := &inputQueue{ready: make(chan struct{}, 1)}
 	for _, event := range []ViewerEvent{
@@ -36,7 +120,7 @@ func TestInputQueueKeepsClickBetweenMoves(t *testing.T) {
 		default:
 			t.Fatal("queue did not notify its reader")
 		}
-		if got := q.pop(); got != want {
+		if got := q.pop().ViewerEvent; got != want {
 			t.Fatalf("event = %+v, want %+v", got, want)
 		}
 	}

@@ -24,6 +24,7 @@ var ErrNoWindow = errors.New("no foreground guest window reported")
 const (
 	windowMaxAge   = time.Second
 	frameTimeout   = 800 * time.Millisecond
+	pasteTimeout   = 4 * time.Second
 	maxFramePixels = 4096 * 2160
 )
 
@@ -40,10 +41,12 @@ type Console interface {
 }
 
 type SessionOptions struct {
-	VMDir   string
-	TmpDir  string
-	Window  func(time.Duration) (guesttools.ActiveWindow, bool)
-	Console Console
+	VMDir            string
+	TmpDir           string
+	Window           func(time.Duration) (guesttools.ActiveWindow, bool)
+	Console          Console
+	PrepareClipboard func(context.Context) (func(), error)
+	OnClipboardError func(error)
 }
 
 type frameMapping struct {
@@ -64,34 +67,52 @@ type session struct {
 }
 
 type inputQueue struct {
-	mu     sync.Mutex
-	events []ViewerEvent
-	ready  chan struct{}
+	mu          sync.Mutex
+	events      []queuedInput
+	ready       chan struct{}
+	focus       context.Context
+	cancelFocus context.CancelFunc
+}
+
+type queuedInput struct {
+	ViewerEvent
+	focus context.Context
 }
 
 func (q *inputQueue) push(event ViewerEvent) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if event.Kind == ViewerFocus || event.Kind == ViewerClose {
+		if q.cancelFocus != nil {
+			q.cancelFocus()
+			q.focus, q.cancelFocus = nil, nil
+		}
+		if event.Kind == ViewerFocus && event.Down {
+			q.focus, q.cancelFocus = context.WithCancel(context.Background())
+		}
+	}
+	input := queuedInput{ViewerEvent: event, focus: q.focus}
 	last := len(q.events) - 1
 	if last >= 0 && q.events[last].Kind == ViewerMouseMove && event.Kind == ViewerMouseMove {
-		q.events[last] = event
+		q.events[last] = input
 		return true
 	}
 	if len(q.events) == 64 {
 		return event.Kind == ViewerMouseMove
 	}
-	q.events = append(q.events, event)
+	q.events = append(q.events, input)
 	if last < 0 {
 		q.ready <- struct{}{}
 	}
 	return true
 }
 
-func (q *inputQueue) pop() ViewerEvent {
+func (q *inputQueue) pop() queuedInput {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	event := q.events[0]
 	copy(q.events, q.events[1:])
+	q.events[len(q.events)-1] = queuedInput{}
 	q.events = q.events[:len(q.events)-1]
 	if len(q.events) > 0 {
 		q.ready <- struct{}{}
@@ -310,7 +331,8 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) (result e
 				return ErrNoWindow
 			}
 		case <-queue.ready:
-			event := queue.pop()
+			input := queue.pop()
+			event := input.ViewerEvent
 			if event.Kind == ViewerClose || (event.Kind == ViewerFocus && !event.Down) {
 				if err := release(frameTimeout); err != nil {
 					return fmt.Errorf("release app window input: %w", err)
@@ -319,9 +341,42 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) (result e
 				continue
 			}
 			mapping, active := s.eventMapping(event)
-			request, cancel := context.WithTimeout(ctx, frameTimeout)
+			base := ctx
+			finish := func() {}
+			paste := active && s.PrepareClipboard != nil && isPaste(event, keys)
+			if paste {
+				if input.focus == nil || input.focus.Err() != nil {
+					continue
+				}
+				focused, cancelFocus := context.WithCancel(ctx)
+				stopFocus := context.AfterFunc(input.focus, cancelFocus)
+				wait, cancelWait := context.WithTimeout(focused, pasteTimeout)
+				releasePaste, err := s.PrepareClipboard(wait)
+				cancelWait()
+				finish = func() {
+					if releasePaste != nil {
+						releasePaste()
+					}
+					stopFocus()
+					cancelFocus()
+				}
+				if err != nil || input.focus.Err() != nil || focused.Err() != nil {
+					finish()
+					if err != nil && input.focus.Err() == nil && ctx.Err() == nil && s.OnClipboardError != nil {
+						s.OnClipboardError(err)
+					}
+					continue
+				}
+				mapping, active = s.eventMapping(event)
+				base = focused
+			}
+			request, cancel := context.WithTimeout(base, frameTimeout)
 			err := s.forwardEvent(request, event, mapping, active, keys, buttons, &wheel)
 			cancel()
+			finish()
+			if err != nil && paste && input.focus.Err() != nil {
+				continue
+			}
 			// A newer movement supersedes a timed-out hover. Button and key
 			// transitions still fail the session so held input gets released.
 			if err != nil && event.Kind != ViewerMouseMove {
@@ -329,6 +384,11 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) (result e
 			}
 		}
 	}
+}
+
+func isPaste(event ViewerEvent, keys map[string]bool) bool {
+	return event.Kind == ViewerKey && event.Down && qmp.QKeyCode(event.VirtualKey) == "v" &&
+		!keys["v"] && (keys["meta_l"] || keys["meta_r"])
 }
 
 func (s *session) forwardEvent(ctx context.Context, event ViewerEvent, m frameMapping, active bool, keys, buttons map[string]bool, wheel *int) error {

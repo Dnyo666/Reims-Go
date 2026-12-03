@@ -81,7 +81,7 @@ func (a *App) OpenAppWindow(driverID, name string) error {
 	if !status.Connected {
 		return coded("E_APP_WINDOW_GUEST_TOOLS", "err.app_window_guest_tools", nil)
 	}
-	if status.AgentVersion < guesttools.WindowReportAgentVersion {
+	if status.AgentVersion < guesttools.PasteReadyAgentVersion {
 		return coded("E_APP_WINDOW_GUEST_TOOLS_UPDATE", "err.app_window_guest_tools_update", nil)
 	}
 	service := a.computerUseInternalService()
@@ -101,6 +101,18 @@ func (a *App) OpenAppWindow(driverID, name string) error {
 		Console: service,
 		Window: func(maxAge time.Duration) (guesttools.ActiveWindow, bool) {
 			return bridge.ActiveWindow(name, maxAge)
+		},
+		PrepareClipboard: func(wait context.Context) (func(), error) {
+			return bridge.PrepareGuestClipboardPaste(wait, name)
+		},
+		OnClipboardError: func(err error) {
+			a.emitVMLogForDriver(info.DriverID, name, "App window paste: "+err.Error())
+			a.mu.Lock()
+			manager := a.trayMgr
+			a.mu.Unlock()
+			if manager != nil {
+				manager.Notify(i18n.T(locale, "tray.notify.app_window_paste_retry"), name, true)
+			}
 		},
 	})
 	if errors.Is(err, appwindow.ErrNoWindow) {
