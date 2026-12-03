@@ -23,7 +23,7 @@ import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFo
 import { hasVisibleDialog } from './lib/dialogState'
 import { latestVMStatsWithDriver, refreshSubscribedVMStats, refreshVMStatsWithDriver } from './lib/vmStats'
 import { vmRefKey } from './lib/vmRef'
-import { closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
+import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
 import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, ViewContribution } from './types'
@@ -287,7 +287,7 @@ export const App: React.FC = () => {
   const pluginViews = pluginUI?.views ?? []
   const findVM = (ref: string) => vms.find((item) => vmRefKey(item) === ref || item.name === ref)
   const viewAvailable = (view: ViewContribution, vmRef?: string) => {
-    const vm = vmRef ? findVM(vmRef) : selectedVM
+    const vm = vmRef ? findVM(vmRef) : undefined
     return matchViewCondition(view.when, { vmState: vm ? state?.transitions[vmRefKey(vm)] ?? vm.state : '', theme })
   }
   const openView = (view: ViewContribution, targetVM?: string) => {
@@ -297,10 +297,18 @@ export const App: React.FC = () => {
       if (!target) throw new Error('A valid VM is required for this view')
       route.vm = vmRefKey(target)
     }
+    if (!route.vm && view.when?.split('==')[0].trim() === 'vmState' && selectedVM) route.vm = vmRefKey(selectedVM)
     if (!viewAvailable(view, route.vm)) throw new Error('This view is not available in the current state')
     if (view.location === 'vm.tab') setSelectedPage(route.vm!)
     else if (view.location === 'settings') setSelectedPage(SETTINGS_ID)
     setPluginViewState((current) => openPluginView(current, route))
+  }
+  const openViewFromClick = (view: ViewContribution, targetVM?: string) => {
+    try {
+      openView(view, targetVM)
+    } catch (error) {
+      fail(tr('open'), error)
+    }
   }
   const closeView = () => {
     const result = closePluginView(pluginViewState)
@@ -349,13 +357,16 @@ export const App: React.FC = () => {
       metadata={pluginViewMeta[pluginViewKey(route)]}
       onMetadata={(metadata) => updateViewMetadata(view, metadata)}
       onOpenView={openView}
-      onCloseView={closeView}
+      onCloseView={dialog ? () => {
+        setPluginViewState((current) => closePluginDialog(current, route))
+        return { closed: true }
+      } : closeView}
       onNavigate={navigateHost}
     />
   )
   const renderVMTabs = () => {
     if (!selectedVM) return null
-    const tabs = pluginViews.filter((view) => view.location === 'vm.tab' && viewAvailable(view))
+    const tabs = pluginViews.filter((view) => view.location === 'vm.tab' && viewAvailable(view, vmRefKey(selectedVM)))
     if (tabs.length === 0) return null
     return (
       <div className="tabs rg-p-tabs" role="tablist" aria-label={tr('overview')}>
@@ -367,7 +378,7 @@ export const App: React.FC = () => {
           const selectedTab = activePluginRoute?.location === 'vm.tab' && pluginViewKey(activePluginRoute) === key
           const badge = pluginViewMeta[key]?.badge
           return (
-            <button key={key} type="button" role="tab" className="tab rg-p-tab" aria-selected={selectedTab} onClick={() => openView(view, vmRefKey(selectedVM))}>
+            <button key={key} type="button" role="tab" className="tab rg-p-tab" aria-selected={selectedTab} onClick={() => openViewFromClick(view, vmRefKey(selectedVM))}>
               {locText(view.title, locale, view.id)}{badge ? ` · ${badge.text}` : ''}
             </button>
           )
@@ -424,11 +435,11 @@ export const App: React.FC = () => {
   }
   const locale: Locale = resolveActiveLocale(state?.config.locale, pluginUI?.locales, state?.detected_locale)
   const dir = localeDir(locale)
-  const settingsPluginViews = pluginViews.filter((view) => view.location === 'settings' && viewAvailable(view)).map((view) => {
+  const settingsPluginViews = pluginViews.filter((view) => view.location === 'settings' && viewAvailable(view, selectedVM ? vmRefKey(selectedVM) : undefined)).map((view) => {
     const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
-    return { id: key, title: locText(view.title, locale, view.id), badge: pluginViewMeta[key]?.badge?.text, onOpen: () => openView(view) }
+    return { id: key, title: locText(view.title, locale, view.id), badge: pluginViewMeta[key]?.badge?.text, onOpen: () => openViewFromClick(view) }
   })
-  const sidebarPluginViews = pluginViews.filter((view) => view.location === 'sidebar' && viewAvailable(view)).map((view) => {
+  const sidebarPluginViews = pluginViews.filter((view) => view.location === 'sidebar' && viewAvailable(view, selectedVM ? vmRefKey(selectedVM) : undefined)).map((view) => {
     const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
     const icon = view.icon ? buildSafePluginAssetURL(pluginUI?.asset_token ?? '', view.pluginId, view.icon) ?? undefined : undefined
     return { id: `__plugin_view__:${key}`, view, title: locText(view.title, locale, view.id), badge: pluginViewMeta[key]?.badge?.text, icon }
@@ -1268,7 +1279,7 @@ export const App: React.FC = () => {
             onSelect={(id) => {
               if (id.startsWith('__plugin_view__:')) {
                 const item = sidebarPluginViews.find((entry) => entry.id === id)
-                if (item) openView(item.view)
+                if (item) openViewFromClick(item.view)
               } else {
                 setSelected(id)
               }

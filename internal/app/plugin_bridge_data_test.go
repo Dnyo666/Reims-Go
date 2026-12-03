@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -199,6 +200,33 @@ func TestPanelBridgeFileGrantLifecycle(t *testing.T) {
 	a.revokePluginFiles("vendor.panel")
 	if _, err := a.PanelBridgeCall("vendor.panel", "file.read", map[string]any{"id": id}); err == nil {
 		t.Fatal("revoked file handle still works")
+	}
+}
+
+func TestPluginFileGrantsExpireAndAreCapped(t *testing.T) {
+	a := &App{}
+	path := filepath.Join(t.TempDir(), "note.txt")
+	var first string
+	for range maxPluginFileGrants {
+		grant, err := a.issuePluginFileGrant("vendor.panel", path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" {
+			first = grant["id"].(string)
+		}
+	}
+	if _, err := a.issuePluginFileGrant("vendor.panel", path, true); err == nil {
+		t.Fatal("plugin exceeded its file grant limit")
+	}
+	grant := a.pluginFiles[first]
+	grant.Expires = time.Now().Add(-time.Minute)
+	a.pluginFiles[first] = grant
+	if _, err := a.pluginFilePath("vendor.panel", first, true); err == nil {
+		t.Fatal("expired file grant was accepted")
+	}
+	if _, err := a.issuePluginFileGrant("vendor.panel", path, true); err != nil {
+		t.Fatal(err)
 	}
 }
 

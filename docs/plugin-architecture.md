@@ -60,7 +60,7 @@ Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 V
 
 `vm.get` 返回不含宿主路径的虚拟机详情。`settings.get` 与 `settings.set` 仅访问本插件清单声明的设置，校验类型、枚举、数值范围和 app/VM 作用域。访问 VM 级设置要求 `vm:read` 权限。秘密值读取时保持掩码，写入时沿用现有加密保存。`allow_ai_access` 记录用户对单台虚拟机的授权，只能由用户在宿主设置中修改。`storage.get`、`storage.set`、`storage.list` 与 `storage.delete` 提供按插件隔离且重启后保留的 JSON 键值存储，需要 `fs:plugin_data` 权限；存储键、单值与总大小均有上限，文件损坏时明确报错，不自动清空已有状态。
 
-`file.pick` 与 `file.save` 通过原生对话框取得插件专属文件句柄，`file.read` 与 `file.write` 只接受这些句柄，不接受任意宿主路径，支持 UTF-8 和 Base64，单个文件上限为 8 MiB。`task.start`、`task.update` 与 `task.finish` 复用底部任务进度区，任务按插件归属校验，支持协作取消。页面关闭或重新加载时，宿主取消该页面未结束的任务；停用、卸载或切换数据目录会取消任务并撤销文件句柄。
+`file.pick` 与 `file.save` 通过原生对话框取得插件专属文件句柄，`file.read` 与 `file.write` 只接受这些句柄，不接受任意宿主路径，支持 UTF-8 和 Base64，单个文件上限为 8 MiB。每个插件最多同时持有 32 个文件句柄，句柄在签发 15 分钟后失效。`task.start`、`task.update` 与 `task.finish` 复用底部任务进度区，任务按插件归属校验，支持协作取消。页面关闭或重新加载时，宿主取消该页面未结束的任务；停用、卸载或切换数据目录会取消任务并撤销文件句柄。
 
 `net.fetch` 按清单中的 `net:<主机>` 发起请求，支持文本、JSON 和 Base64 响应，重定向目标逐次重新授权，不回传 `Set-Cookie`。`events.subscribe` 与 `events.unsubscribe` 管理 `vm.stateChanged`、`view.visibilityChanged` 和 `task.updated` 订阅；VM 事件要求 `vm:read`，任务事件只发送本插件任务，视图可见性事件在订阅时先发送当前状态。`theme.changed` 与 `locale.changed` 无需订阅即会送达。
 

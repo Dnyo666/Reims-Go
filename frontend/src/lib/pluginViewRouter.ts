@@ -57,6 +57,10 @@ export function closePluginView(state: PluginViewState): { state: PluginViewStat
   return { state: { route, dialogs: [], returnStack }, closed: true, page: state.route.from }
 }
 
+export function closePluginDialog(state: PluginViewState, target: PluginViewRoute): PluginViewState {
+  return { ...state, dialogs: state.dialogs.filter((route) => !sameRoute(route, target)) }
+}
+
 export function prunePluginViews(
   state: PluginViewState,
   validViews: ReadonlySet<string>,

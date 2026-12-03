@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+func TestViewRegistrationEnforcesIDsAndQuotas(t *testing.T) {
+	reg := NewRegistry(nil)
+	scope := newScope("vendor.views", reg)
+	reg.RegisterView(scope, ViewContribution{ID: "first", Location: "settings"})
+	reg.RegisterView(scope, ViewContribution{ID: "first", Location: "dialog"})
+	reg.RegisterView(scope, ViewContribution{ID: "second", Location: "settings"})
+	if views := reg.Views(""); len(views) != 1 || views[0].ID != "first" || views[0].Location != "settings" {
+		t.Fatalf("views = %+v", views)
+	}
+}
+
 func TestViewsRegisterSortFindAndDispose(t *testing.T) {
 	reg := NewRegistry(nil)
 	manifest := Manifest{

@@ -1440,11 +1440,29 @@ func (r *Registry) RegisterView(sc *Scope, view ViewContribution) {
 	if view.ID == "" {
 		return
 	}
-	if _, ok := ViewLocationCatalog[view.Location]; !ok {
+	location, ok := ViewLocationCatalog[view.Location]
+	if !ok {
 		return
 	}
 	view.PluginID = sc.PluginID()
 	r.mu.Lock()
+	count := 0
+	for _, existing := range r.views {
+		if existing.PluginID != view.PluginID {
+			continue
+		}
+		if existing.ID == view.ID {
+			r.mu.Unlock()
+			return
+		}
+		if existing.Location == view.Location {
+			count++
+		}
+	}
+	if location.PerPlugin > 0 && count >= location.PerPlugin {
+		r.mu.Unlock()
+		return
+	}
 	r.views = append(r.views, view)
 	r.mu.Unlock()
 	sc.OnDispose(func() {

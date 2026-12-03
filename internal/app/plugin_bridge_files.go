@@ -10,18 +10,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const maxPanelFileBytes = 8 << 20
+const (
+	maxPanelFileBytes   = 8 << 20
+	maxPluginFileGrants = 32
+	pluginFileGrantTTL  = 15 * time.Minute
+)
 
 type pluginFileGrant struct {
 	PluginID string
 	Path     string
 	Write    bool
+	Expires  time.Time
 }
 
 func (a *App) issuePluginFileGrant(pluginID, path string, write bool) (map[string]any, error) {
@@ -37,21 +43,30 @@ func (a *App) issuePluginFileGrant(pluginID, path string, write bool) (map[strin
 		return nil, err
 	}
 	id := hex.EncodeToString(token[:])
-	a.mu.Lock()
-	if a.pluginFiles == nil {
-		a.pluginFiles = make(map[string]pluginFileGrant)
-	}
-	a.pluginFiles[id] = pluginFileGrant{PluginID: pluginID, Path: clean, Write: write}
-	a.mu.Unlock()
 	result := map[string]any{"id": id, "name": filepath.Base(clean), "write": write}
 	if info, err := os.Stat(clean); err == nil {
 		result["size"] = info.Size()
 	} else if !write {
-		a.mu.Lock()
-		delete(a.pluginFiles, id)
-		a.mu.Unlock()
 		return nil, err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	count := 0
+	for key, grant := range a.pluginFiles {
+		if !now.Before(grant.Expires) {
+			delete(a.pluginFiles, key)
+		} else if grant.PluginID == pluginID {
+			count++
+		}
+	}
+	if count >= maxPluginFileGrants {
+		return nil, errors.New("too many open file handles for this plugin")
+	}
+	if a.pluginFiles == nil {
+		a.pluginFiles = make(map[string]pluginFileGrant)
+	}
+	a.pluginFiles[id] = pluginFileGrant{PluginID: pluginID, Path: clean, Write: write, Expires: now.Add(pluginFileGrantTTL)}
 	return result, nil
 }
 
@@ -67,8 +82,12 @@ func (a *App) revokePluginFiles(pluginID string) {
 
 func (a *App) pluginFilePath(pluginID, id string, write bool) (string, error) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	grant, ok := a.pluginFiles[id]
-	a.mu.Unlock()
+	if ok && !time.Now().Before(grant.Expires) {
+		delete(a.pluginFiles, id)
+		ok = false
+	}
 	if !ok || grant.PluginID != pluginID || (write && !grant.Write) {
 		return "", errors.New("file handle is not available to this plugin")
 	}
