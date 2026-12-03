@@ -1280,12 +1280,14 @@ export const App: React.FC = () => {
                   state={state}
                   locale={locale}
                   locales={pluginUI?.locales}
+                  tasks={Object.values(taskMap)}
                   themeMode={effectiveThemeMode}
                   canLight={canLight}
                   canDark={canDark}
                   onThemeMode={setThemeMode}
                   onSetLocale={setLang}
                   onRefresh={refresh}
+                  onToast={(title) => toasts.push({ kind: 'ok', title })}
                   onError={fail}
                 />
               ) : selected === ABOUT_ID ? (

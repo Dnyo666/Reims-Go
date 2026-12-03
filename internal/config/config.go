@@ -32,6 +32,10 @@ type Config struct {
 	SyncHostMemorySMBIOS bool   `json:"sync_host_memory_smbios,omitempty"`
 	HostDNSMode          string `json:"host_dns_mode,omitempty"`
 	HostDNSDoHURL        string `json:"host_dns_doh_url,omitempty"`
+	// EnableHypervisorSwitch unlocks the Hyper-V / WHPX boot launch switch in
+	// Settings for users who alternate with exclusive-mode VMware. Off by
+	// default; toggling this preference alone never alters Windows boot config.
+	EnableHypervisorSwitch bool `json:"enable_hypervisor_switch,omitempty"`
 }
 
 // ShouldMinimizeToTray returns true when closing the main window should hide to tray.
