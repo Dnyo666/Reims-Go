@@ -491,6 +491,13 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	if jobErr != nil {
 		b.Audit(pluginID, "JOB_ERR", fmt.Sprintf("vm=%s pid=%d: %v (only the launcher process is tracked)", vmName, pid, jobErr))
 	}
+	if err := resumeVMProcess(pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		job.Close()
+		b.Audit(pluginID, "SPAWN_ERR", fmt.Sprintf("vm=%s exe=%s err=%v", vmName, filepath.Base(exePath), err))
+		return 0, err
+	}
 	mp := &ManagedProcess{
 		PID:      pid,
 		PluginID: pluginID,

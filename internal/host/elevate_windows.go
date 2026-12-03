@@ -5,21 +5,23 @@ package host
 import (
 	"context"
 	"fmt"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const hyperVAdminsSID = "S-1-5-32-578"
 
+var procNetLocalGroupGetMembers = windows.NewLazySystemDLL("netapi32.dll").NewProc("NetLocalGroupGetMembers")
+
 // Tests replace these, so no test raises a UAC prompt.
 var (
 	elevatedRun        = runElevatedWait
-	inHyperVAdminGroup = accountInHyperVAdmins
+	inHyperVAdminGroup = func(account string) bool { return accountInLocalGroup(hyperVAdminsSID, account) }
 )
 
 // optionalFeatures names the Windows feature each action turns on.
@@ -28,10 +30,10 @@ var optionalFeatures = map[string]string{
 	ElevateSandboxEnable: "Containers-DisposableClientVM",
 }
 
-// hyperVAdminsGroupName returns the local name of the Hyper-V Administrators
-// group, which Windows localizes; the well-known SID is the stable handle.
-func hyperVAdminsGroupName() (string, error) {
-	sid, err := windows.StringToSid(hyperVAdminsSID)
+// localGroupName returns the name of a built-in group, which Windows localizes;
+// the well-known SID is the stable handle.
+func localGroupName(groupSID string) (string, error) {
+	sid, err := windows.StringToSid(groupSID)
 	if err != nil {
 		return "", err
 	}
@@ -39,15 +41,32 @@ func hyperVAdminsGroupName() (string, error) {
 	return name, err
 }
 
-// accountInHyperVAdmins reads the group's current members, not the signed-in
+// accountInLocalGroup reads the group's current members, not the signed-in
 // token, so it also sees a membership that takes effect at the next sign-in.
-func accountInHyperVAdmins(account string) bool {
-	u, err := user.Lookup(account)
+func accountInLocalGroup(groupSID, account string) bool {
+	sid, _, _, err := windows.LookupSID("", account)
 	if err != nil {
 		return false
 	}
-	ids, err := u.GroupIds()
-	return err == nil && slices.Contains(ids, hyperVAdminsSID)
+	group, err := localGroupName(groupSID)
+	if err != nil {
+		return false
+	}
+	name, err := windows.UTF16PtrFromString(group)
+	if err != nil {
+		return false
+	}
+	const maxPreferredLength = 0xFFFFFFFF
+	var buf *byte
+	var read, total uint32
+	// Level 0 returns an array of member SID pointers.
+	status, _, _ := procNetLocalGroupGetMembers.Call(0, uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&buf)),
+		maxPreferredLength, uintptr(unsafe.Pointer(&read)), uintptr(unsafe.Pointer(&total)), 0)
+	if status != 0 || buf == nil {
+		return false
+	}
+	defer windows.NetApiBufferFree(buf)
+	return slices.ContainsFunc(unsafe.Slice((**windows.SID)(unsafe.Pointer(buf)), read), sid.Equals)
 }
 
 // RunElevatedAction runs the fixed Windows tool behind a whitelisted action
@@ -83,7 +102,7 @@ func RunElevatedAction(ctx context.Context, action, targetUser string) (Elevatio
 	if inHyperVAdminGroup(targetUser) {
 		return done, nil
 	}
-	group, err := hyperVAdminsGroupName()
+	group, err := localGroupName(hyperVAdminsSID)
 	if err != nil {
 		return ElevationResult{Action: action}, fmt.Errorf("find the Hyper-V Administrators group: %w", err)
 	}

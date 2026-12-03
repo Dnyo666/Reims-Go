@@ -54,6 +54,19 @@ func TestRunElevatedActionEnablesFeaturesThroughSystem32(t *testing.T) {
 	}
 }
 
+func TestAccountInLocalGroupReadsTheMemberList(t *testing.T) {
+	const administrators, guests = "S-1-5-32-544", "S-1-5-32-546"
+	if _, _, _, err := windows.LookupSID("", "Administrator"); err != nil {
+		t.Skipf("the built-in administrator is renamed here: %v", err)
+	}
+	if !accountInLocalGroup(administrators, "Administrator") {
+		t.Error("the built-in administrator is not seen in Administrators")
+	}
+	if accountInLocalGroup(guests, "Administrator") {
+		t.Error("the built-in administrator is seen in Guests")
+	}
+}
+
 func TestRunElevatedActionReportsFailures(t *testing.T) {
 	stubElevation(t, 50, nil)
 	if res, err := RunElevatedAction(t.Context(), ElevateHyperVEnable, ""); err == nil || res.OK || res.ExitCode != 50 {
@@ -66,7 +79,7 @@ func TestRunElevatedActionReportsFailures(t *testing.T) {
 }
 
 func TestRunElevatedActionAddsTheAccountToTheHyperVGroup(t *testing.T) {
-	if _, err := hyperVAdminsGroupName(); err != nil {
+	if _, err := localGroupName(hyperVAdminsSID); err != nil {
 		t.Skipf("this Windows has no Hyper-V Administrators group: %v", err)
 	}
 	const account = `DESKTOP-1\Alice Smith`

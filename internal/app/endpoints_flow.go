@@ -15,6 +15,7 @@ import (
 // it never chooses what the host runs for them.
 const (
 	endpointActionDefault  = ""
+	endpointActionOpen     = "open"
 	endpointActionTerminal = "terminal"
 	endpointActionVSCode   = "vscode"
 	endpointActionConfig   = "config"
@@ -108,12 +109,12 @@ func buildEndpointLaunch(vmName string, ep driver.VMEndpoint, action string, loo
 			return launchSpec{}, fmt.Errorf("VS Code or Cursor CLI not found on PATH")
 		}
 	case driver.EndpointRDP:
-		if action == endpointActionDefault {
+		if action == endpointActionDefault || action == endpointActionOpen {
 			return launchSpec{exe: "mstsc.exe", args: []string{"/v:" + rdpTarget(ep)}}, nil
 		}
 	case driver.EndpointVMConnect:
 		switch action {
-		case endpointActionDefault:
+		case endpointActionDefault, endpointActionOpen:
 			return launchSpec{exe: "vmconnect.exe", args: []string{"localhost", ep.VM}}, nil
 		case endpointActionEdit:
 			return launchSpec{exe: "vmconnect.exe", args: []string{"localhost", ep.VM, "/edit"}}, nil

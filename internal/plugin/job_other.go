@@ -18,6 +18,8 @@ func configureDetachedVMProcess(cmd *exec.Cmd) {
 
 func configureNestedVMProcess(cmd *exec.Cmd) { configureDetachedVMProcess(cmd) }
 
+func resumeVMProcess(int) error { return nil }
+
 func isBreakawayDenied(error) bool { return false }
 
 type sidecarJob struct {
