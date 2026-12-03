@@ -43,22 +43,31 @@ class HttpError extends Error {
   }
 }
 
-async function githubRequest(url, token, body) {
+export async function githubRequest(url, token, body, fetchRequest = fetch) {
+  const method = body === undefined ? "GET" : "POST";
   let response;
-  try {
-    response = await fetch(url, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        Authorization: "Bearer " + token,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (error) {
-    throw new Error("GitHub request failed (" + error.name + ")");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetchRequest(url, {
+        method,
+        headers: {
+          Authorization: "Bearer " + token,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          // A synchronous OCR run can outlive idle HTTP connections in Node’s pool.
+          Connection: "close",
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+      break;
+    } catch (error) {
+      if (method === "GET" && attempt === 0) continue;
+      const code = error.cause?.code ?? error.name;
+      const detail = /^(?:UND_ERR_[A-Z_]+|E[A-Z]+|TypeError|TimeoutError)$/.test(code) ? code : "network error";
+      throw new Error("GitHub " + method + " " + new URL(url).pathname + " failed (" + detail + ")");
+    }
   }
   if (!response.ok) throw new HttpError(response.status);
   try {
