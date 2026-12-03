@@ -71,7 +71,9 @@
 
 上一轮 bot Review 的 `reims-pr-review` marker 记录已审 `head_sha` 与 `base_sha`。线性推进且基线兼容时只审上次提交到当前提交的增量区间；首次审核、上一轮部分完成、force-push、rebase、无法证明祖先关系及手动重审均回退到 merge-base 起的完整 PR 区间。相同快照自动跳过重复审核。审核范围排除生成文件和锁文件后，按有效文件数与变更行数选择 low/medium effort、4/6 路并发和 80,000/200,000/400,000 tokens 的总预算。
 
-OCR 输出中的 `critical`、`high`、`medium` 且非 style/documentation 问题按严重度排序，单轮最多发布六条 RIGHT 侧单行或多行行内评论，支持 `suggestion_code`。无法锚定到 GitHub 当前 PR diff 的有效问题及超出数量的问题写入摘要，`low` 级发现不发布。GitHub 返回 422 时自动改为纯摘要 Review，保留全部已准备的意见。
+OCR 输出中的 `critical`、`high`、`medium` 且非 style/documentation 问题按严重度排序，单轮最多发布六条行内评论。每条先写触发条件和实际后果，再给出可核对的证据和简短修复方向。仅在定位或核对问题时引用代码名称，正文省略代码块。默认省略可一键应用的代码建议。无法锚定到 GitHub 当前 PR diff 的有效问题及超出数量的问题写入摘要，`low` 级发现不发布。GitHub 返回 422 时自动改为纯摘要 Review，保留全部已准备的意见。
+
+发布前检查每条缺陷是否说明当前代码中的触发条件、可观察后果，以及已有保护为何无法阻止它。审核规则要求核对实际调用方、权限、掩码和事件过滤。影响本次合并且需要维护者明确约定的问题只在摘要展示。摘要分别显示审查覆盖、已报告缺陷和缺少必需字段的候选意见数。
 
 审核启动后不再等待 CI。发布 Review 前只做一次即时查询，附上当前 PR 提交的 CI 记录和关键步骤。CI 排队、需要人工处理或缺少通过记录时，代码无实质问题的结论为「代码未见阻塞，等待 CI」。OCR 部分完成、存在失败任务、主线对照覆盖不全或 PR 文件列表截断时会标明覆盖限制。回复语言由 PR 正文去除代码块、引用和模板标题后的文字决定，含中文时使用中文，否则参考标题并使用英文。
 
@@ -88,6 +90,7 @@ OCR 输出中的 `critical`、`high`、`medium` 且非 style/documentation 问�
 | Variable（可选） | `PR_REVIEW_LLM_BASE_URL` | HTTPS API Base URL，默认 `https://open.bigmodel.cn/api/anthropic`。脚本按协议补全 `/v1/messages`、`/chat/completions` 或 `/responses`，拒绝凭据、查询参数和非 HTTPS 地址。 |
 | Variable（可选） | `PR_REVIEW_LLM_MODEL` | 模型 ID，默认 `glm-5.4`。 |
 | Variable（可选） | `PR_REVIEW_LLM_PROTOCOL` | `anthropic`、`openai` 或 `openai-responses`，默认 `anthropic`。 |
+| Variable（可选） | `PR_REVIEW_CODE_SUGGESTIONS` | 设为 `true` 时可在行内评论附上模型提供的替换代码。 |
 | Variable（可选） | `PR_REVIEW_LLM_EXTRA_BODY` | 合并进模型请求的 JSON 对象，默认 `{"thinking":{"type":"disabled"}}`。 |
 
 如果公开仓库的 Actions 事件策略阻止 `pull_request_target`，由仓库管理员在 **Settings → Actions → Policies** 为 `.github/workflows/pr-review.yml` 配置允许该事件的策略。[GitHub 事件策略文档](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)

@@ -192,44 +192,90 @@ const patch = [
 function finding(overrides = {}) {
   return {
     path: "a.go", start_line: 11, end_line: 11, severity: "high", category: "correctness",
-    content: "The retry path loses the existing configuration.", ...overrides,
+    ...overrides,
+    content: overrides.content ?? "Trigger: The user retries a failed upgrade.\nImpact: The old configuration is lost.\nEvidence: The retry path overwrites the saved configuration before it reads it.",
   };
 }
 
-test("finding filtering sorts severity and renders single-line multi-line and suggestion comments", () => {
+test("finding filtering sorts severity and renders plain single-line and multi-line comments", () => {
   const locations = new Map([["a.go", diffAnchors(patch)]]);
   const result = classifyFindings([
     finding({ severity: "medium", category: "style", content: "Rename this" }),
     finding({ severity: "low", content: "Optional cleanup" }),
     finding({ start_line: 11, end_line: 12, suggestion_code: "keepOldConfig()\nretry()" }),
-    finding({ start_line: 13, end_line: 13, severity: "critical", category: "data", content: "The old disk is overwritten." }),
-    finding({ start_line: 99, end_line: 99, severity: "medium", content: "This valid issue has no diff anchor." }),
+    finding({ start_line: 13, end_line: 13, severity: "critical", category: "data", content: "Trigger: The user retries disk creation.\nImpact: The old disk is overwritten.\nEvidence: The retry truncates the existing disk before checking its path." }),
+    finding({ start_line: 99, end_line: 99, severity: "medium", content: "Trigger: The user restores a backup.\nImpact: The backup is rejected.\nEvidence: The restore check compares the backup version with the wrong field." }),
   ], locations);
   assert.equal(result.comments.length, 2);
   assert.deepEqual(result.comments[0], {
-    path: "a.go", line: 13, side: "RIGHT", body: "**[CRITICAL · data]** The old disk is overwritten.",
+    path: "a.go", line: 13, side: "RIGHT", body: "**[CRITICAL · data]** The user retries disk creation. The old disk is overwritten. The retry truncates the existing disk before checking its path.",
   });
   assert.equal(result.comments[1].start_line, 11);
   assert.equal(result.comments[1].start_side, "RIGHT");
   assert.equal(result.comments[1].line, 12);
-  assert.match(result.comments[1].body, /```suggestion\nkeepOldConfig\(\)\nretry\(\)\n```/);
+  assert.doesNotMatch(result.comments[1].body, /suggestion|keepOldConfig/);
   assert.equal(result.fallback.length, 1);
   assert.equal(result.total, 3);
   assert.match(reviewSummary(chinese, { comments: [], warnings: [] }, { status: "completed", conclusion: "success" }, {
-    incomplete: false, mergeable: true, hasFindings: true, fallback: result.fallback,
-  }), /无法稳定定位到差异行的有效问题[\s\S]*99.*no diff anchor/);
+    incomplete: false, mergeable: true, total: 3, fallback: result.fallback,
+  }), /无法稳定定位到差异行的有效问题[\s\S]*99.*backup is rejected/);
+});
+
+test("public reviews retain prose around model code blocks and require opt-in for suggestions", () => {
+  const locations = new Map([["a.go", diffAnchors(patch)]]);
+  const input = [finding({
+    content: "Trigger: The page closes.\nImpact: The task stays active.\n```ts\ncallMissingMethod()\n```\nEvidence: The host never receives a cancel request.\nFix: Cancel the task on close.",
+    suggestion_code: "cancelTask(id)",
+  })];
+  const [comment] = classifyFindings(input, locations).comments;
+  assert.match(comment.body, /task stays active.*Cancel the task on close/);
+  assert.doesNotMatch(comment.body, /callMissingMethod|cancelTask|```/);
+  const [suggestion] = classifyFindings(input, locations, { publishSuggestions: true }).comments;
+  assert.match(suggestion.body, /```suggestion\ncancelTask\(id\)\n```/);
+  const summary = reviewSummary(english, { message: "One issue found.\n~~~js\nignoreThis()\n~~~" }, {}, {});
+  assert.match(summary, /Reported defects.*0/);
+  assert.doesNotMatch(summary, /One issue found/);
+  assert.doesNotMatch(summary, /ignoreThis/);
 });
 
 test("finding publication caps inline comments at six and retains overflow in the summary", () => {
   const manyPatch = "@@ -0,0 +1,8 @@\n" + Array.from({ length: 8 }, (_, index) => "+line " + (index + 1)).join("\n");
   const locations = new Map([["a.go", diffAnchors(manyPatch)]]);
   const findings = Array.from({ length: 8 }, (_, index) => finding({
-    start_line: index + 1, end_line: index + 1, content: "Actionable defect " + (index + 1),
+    start_line: index + 1, end_line: index + 1, content: `Trigger: The user selects option ${index + 1}.\nImpact: The operation cancels unexpectedly.\nEvidence: This option maps to the cancel action.`,
   }));
   const result = classifyFindings(findings, locations);
   assert.equal(result.comments.length, 6);
   assert.equal(result.fallback.length, 2);
   assert.equal(result.total, 8);
+});
+
+test("publication requires evidence and keeps merge-relevant contract questions off the diff", () => {
+  const candidates = [
+    finding({ content: "Trigger: The user cancels just after task registration.\nImpact: The task keeps running.\nEvidence: The callback runs before the task ID is assigned." }),
+    finding({ end_line: 12, content: "Trigger: The user cancels just after task registration.\nImpact: The task keeps running.\nEvidence: The callback captures an empty ID." }),
+    finding({ content: "Trigger: A user confirms an invalid form.\nImpact: The dialog closes and the user loses the form values.\nEvidence: The close action runs before validation can prevent the default." }),
+    finding({ content: "Trigger: A plugin requests VM settings without VM read permission.\nImpact: The plugin can read VM-scoped settings.\nEvidence: The handler resolves and returns the VM settings before checking permission." }),
+    finding({ content: "Secrets may leak if the caller ever stops masking the result." }),
+    finding({ content: "Trigger: A different plugin finishes a task.\nImpact: Its task data may be exposed." }),
+    finding({ content: "A future callback could try to reenter this lock." }),
+    finding({ content: "Question: Should an open dialog close when its display condition changes?\nDecision: The answer determines whether the current dialog behavior needs to change before merging." }),
+  ];
+  const result = classifyFindings(candidates, new Map([["a.go", diffAnchors(patch)]]));
+  assert.equal(result.comments.length, 3);
+  assert.equal(result.withheld, 3);
+  assert.equal(result.questions.length, 1);
+  assert.ok(result.comments.every(({ body }) => !/Trigger:|Impact:|Evidence:/.test(body)));
+  const summary = reviewSummary(english, { warnings: [{}], message: "8 findings" }, { status: "completed", conclusion: "success" }, { ...result, incomplete: true });
+  assert.match(summary, /Review coverage.*Incomplete/);
+  assert.match(summary, /Reported defects.*3/);
+  assert.match(summary, /Decisions needed before merging[\s\S]*Should an open dialog close/);
+  assert.doesNotMatch(summary, /8 findings/);
+  const questionOnly = reviewSummary(english, {}, { status: "completed", conclusion: "success" }, { incomplete: false, questions: result.questions });
+  assert.match(questionOnly, /Clarify the expected behavior/);
+  const withheldOnly = reviewSummary(english, {}, { status: "completed", conclusion: "success" }, { withheld: 3 });
+  assert.match(withheldOnly, /Some candidates lack the evidence/);
+  assert.doesNotMatch(withheldOnly, /Ready to merge/);
 });
 
 const pull = {
@@ -379,7 +425,7 @@ test("fake OCR nonzero exits and invalid JSON fail with sanitized diagnostics", 
 });
 
 test("GitHub 422 retries as a summary-only review without losing inline findings", async () => {
-  const comment = { path: "a.go", line: 12, start_line: 11, side: "RIGHT", body: "**[HIGH]** Keep old config" };
+  const comment = { path: "a.go", line: 12, start_line: 11, side: "RIGHT", body: "**[HIGH]** Keep old config\n\n```suggestion\nkeepConfig()\n```" };
   const review = { event: "COMMENT", body: "summary", comments: [comment] };
   const bodies = [];
   await postReview(async (route, body) => {
@@ -391,6 +437,7 @@ test("GitHub 422 retries as a summary-only review without losing inline findings
   assert.equal(bodies[1].comments, undefined);
   assert.match(bodies[1].body, /GitHub 未能附加行内评论/);
   assert.match(bodies[1].body, /a\.go.*11-12.*Keep old config/);
+  assert.doesNotMatch(bodies[1].body, /keepConfig|```/);
 });
 
 test("GitHub non-422 failures are not swallowed", async () => {
