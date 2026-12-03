@@ -48,6 +48,7 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		t.Fatal("Guest Tools scripts do not advertise the current agent version")
 	}
 	mounts := guestTimezoneAgent + guestTimezoneConfig +
+		scriptSection(t, agent, "\nstop_window_reporter() {", "\ncleanup() {") +
 		scriptSection(t, agent, "urlencode() {", "\nhash_file() {") +
 		scriptSection(t, agent, "\ndrive_mount_failures=", "\nreport_status() {")
 	t.Run("clipboard_setting_before_mounts", func(t *testing.T) {
