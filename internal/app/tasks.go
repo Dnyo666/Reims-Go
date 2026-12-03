@@ -270,6 +270,9 @@ func (m *taskManager) hasRunningDownload() bool {
 		if e.task.Status != TaskRunning {
 			continue
 		}
+		if e.task.InstallerPhase == TaskPhaseDownloading {
+			return true // such as a VM creation fetching its installer
+		}
 		switch e.task.Kind {
 		case "installer-download", "recovery-download", "runtime-install", "app-update", taskKindPluginDownload:
 			return true

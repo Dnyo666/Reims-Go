@@ -577,6 +577,7 @@ func terminateManaged(mp *ManagedProcess) error {
 		select {
 		case <-mp.done:
 		case <-timer.C:
+			return fmt.Errorf("VM %q is still shutting down", mp.VMName)
 		}
 	}
 	return nil

@@ -278,5 +278,9 @@ func TestHasRunningDownloadFollowsPluginDownloads(t *testing.T) {
 	if m.hasRunningDownload() {
 		t.Fatal("a VM creation counts as a download")
 	}
+	m.setInstaller(other, "offline", "26.7.3", TaskPhaseDownloading)
+	if !m.hasRunningDownload() {
+		t.Fatal("a VM creation downloading its installer is not reported")
+	}
 	m.finish(other, "", nil)
 }
