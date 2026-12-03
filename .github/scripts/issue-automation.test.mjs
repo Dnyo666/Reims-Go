@@ -52,10 +52,15 @@ test("the comment guides the reporter with fixed text only", async () => {
   assert.equal(result.status, "commented");
   assert.match(result.body, /请补充以下信息\*\*\n\n- Reims-Go、运行时和 macOS 的版本\n\n/);
   assert.match(result.body, /疑似重复[^\n]*\n\n- #3\n/);
-  assert.match(result.body, /路线图中\*\*\n\n- #75\n/);
-  assert.match(result.body, /steelbrain\/reims-vgpu/);
-  assert.doesNotMatch(result.body, /INJECTED|everyone|#999/);
+  assert.match(result.body, /路线图中\*\*\n\n- #75$/);
+  assert.doesNotMatch(result.body, /INJECTED|everyone|#999|steelbrain/);
   assert.deepEqual(writes.map(([method, route]) => method + " " + route), ["POST /issues/10/comments", "POST /issues/10/labels"]);
+});
+
+test("only complete bug reports are pointed to the upstream engine", async () => {
+  const run = (missing) => triageIssue(10, { ...fakeGitHub(issue()), publish: false, ask: async () => ({ kind: "bug", missing, target: "engine" }) });
+  assert.match((await run([])).body, /steelbrain\/reims-vgpu/);
+  assert.doesNotMatch((await run(["logs"])).body, /steelbrain/);
 });
 
 test("feature requests that fit a plugin are pointed to the plugin documentation", async () => {
@@ -145,4 +150,15 @@ test("diagnosis history covers every page of bot issues", async () => {
     return { data: issues.slice((page - 1) * 100, page * 100) };
   };
   assert.equal((await previousDiagnoses(github)).length, 130);
+});
+
+test("rate-limited model requests are retried before failing", async () => {
+  const env = { PR_REVIEW_LLM_KEY: "key", PR_REVIEW_LLM_BASE_URL: "https://example.com/api/anthropic", PR_REVIEW_LLM_MODEL: "glm-5.4" };
+  const waits = [];
+  const wait = async (ms) => waits.push(ms);
+  const replies = [{ ok: false, status: 429 }, { ok: false, status: 503 }, { ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "{}" }] }) }];
+  assert.deepEqual(await askModel("rules", {}, { env, wait, request: async () => replies.shift() }), {});
+  assert.deepEqual(waits, [20_000, 40_000]);
+  await assert.rejects(askModel("rules", {}, { env, wait, request: async () => ({ ok: false, status: 429 }) }), /HTTP 429/);
+  await assert.rejects(askModel("rules", {}, { env, wait: () => assert.fail("retried"), request: async () => ({ ok: false, status: 401 }) }), /HTTP 401/);
 });
