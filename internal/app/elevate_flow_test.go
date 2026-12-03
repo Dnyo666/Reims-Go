@@ -18,15 +18,16 @@ import (
 )
 
 type elevateTestEnv struct {
-	app     *App
-	h       *fakedriver.Harness
-	plugin  string
-	mu      sync.Mutex
-	prompts []ElevationPrompt
-	runs    atomic.Int32
-	runArgs []string
-	runErr  error
-	runRes  host.ElevationResult
+	app       *App
+	h         *fakedriver.Harness
+	plugin    string
+	mu        sync.Mutex
+	prompts   []ElevationPrompt
+	dismissed []string
+	runs      atomic.Int32
+	runArgs   []string
+	runErr    error
+	runRes    host.ElevationResult
 	// onPrompt answers a prompt; nil leaves it pending.
 	onPrompt func(ElevationPrompt)
 }
@@ -45,6 +46,11 @@ func newElevateTestEnv(t *testing.T) *elevateTestEnv {
 		if answer != nil {
 			go answer(p)
 		}
+	}
+	e.app.elevateDismiss = func(id string) {
+		e.mu.Lock()
+		e.dismissed = append(e.dismissed, id)
+		e.mu.Unlock()
 	}
 	e.app.elevateRunner = func(_ context.Context, exePath, action, targetUser string) (host.ElevationResult, error) {
 		e.runs.Add(1)
@@ -68,6 +74,12 @@ func (e *elevateTestEnv) promptCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.prompts)
+}
+
+func (e *elevateTestEnv) dismissedIDs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.dismissed...)
 }
 
 func (e *elevateTestEnv) auditLog(t *testing.T) string {
@@ -257,6 +269,12 @@ func TestCancelPendingElevationsDeniesWaitingRequests(t *testing.T) {
 	if e.runs.Load() != 0 {
 		t.Fatal("the runner started after shutdown")
 	}
+	e.mu.Lock()
+	wantID := e.prompts[0].ID
+	e.mu.Unlock()
+	if got := e.dismissedIDs(); len(got) != 1 || got[0] != wantID {
+		t.Fatalf("dismissed = %v, want [%s]", got, wantID)
+	}
 }
 
 func TestElevationTimesOutWithoutAnAnswer(t *testing.T) {
@@ -270,6 +288,41 @@ func TestElevationTimesOutWithoutAnAnswer(t *testing.T) {
 	}
 	if e.runs.Load() != 0 || !strings.Contains(e.auditLog(t), "ELEVATE_TIMEOUT") {
 		t.Fatalf("runs=%d, audit:\n%s", e.runs.Load(), e.auditLog(t))
+	}
+	e.mu.Lock()
+	wantID := e.prompts[0].ID
+	e.mu.Unlock()
+	if got := e.dismissedIDs(); len(got) != 1 || got[0] != wantID {
+		t.Fatalf("dismissed = %v, want [%s]", got, wantID)
+	}
+}
+
+func TestElevationContextCancelDismissesTheDialog(t *testing.T) {
+	e := newElevateTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := e.request(ctx, e.plugin, host.ElevateSandboxEnable)
+		errc <- err
+	}()
+	waitFor(t, "the prompt to open", func() bool { return e.promptCount() == 1 })
+	cancel()
+	select {
+	case err := <-errc:
+		if err == nil || !strings.Contains(err.Error(), "elevation_denied") {
+			t.Fatalf("err = %v, want elevation_denied", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the canceled request was not released")
+	}
+	if e.runs.Load() != 0 || !strings.Contains(e.auditLog(t), "ELEVATE_CANCELED") {
+		t.Fatalf("runs=%d, audit:\n%s", e.runs.Load(), e.auditLog(t))
+	}
+	e.mu.Lock()
+	wantID := e.prompts[0].ID
+	e.mu.Unlock()
+	if got := e.dismissedIDs(); len(got) != 1 || got[0] != wantID {
+		t.Fatalf("dismissed = %v, want [%s]", got, wantID)
 	}
 }
 

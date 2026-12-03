@@ -1078,7 +1078,13 @@ export const App: React.FC = () => {
   // Closing the window while a download runs asks first (beforeClose in Go).
   useEffect(() => events.onConfirmCloseDownloads(() => setCloseDownloadsOpen(true)), [])
   // Controlled elevation request from a guest driver plugin (elevate_flow.go).
-  useEffect(() => events.onElevateRequest((req) => setElevationQueue((q) => [...q, req])), [])
+  useEffect(() => {
+    const offRequest = events.onElevateRequest((req) => setElevationQueue((q) => [...q, req]))
+    const offResolved = events.onElevateResolved((id) => setElevationQueue((q) => (
+      q.some((item) => item.id === id) ? q.filter((item) => item.id !== id) : q
+    )))
+    return () => { offRequest(); offResolved() }
+  }, [])
 
   // Native Wails file drag-and-drop delivery into the selected VM's shared folder.
   const dropTargetRef = useRef<{ name: string; ready: boolean }>({ name: '', ready: false })
@@ -1546,7 +1552,7 @@ export const App: React.FC = () => {
             request={elevationQueue[0]}
             onResolve={(approved) => {
               const active = elevationQueue[0]
-              setElevationQueue((q) => q.slice(1))
+              setElevationQueue((q) => q.filter((item) => item.id !== active.id))
               api.ResolveElevationRequest(active.id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
             }}
           />

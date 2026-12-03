@@ -159,6 +159,7 @@ type App struct {
 	elevatePending  map[string]chan bool
 	elevateSeq      uint64
 	elevateEmit     func(ElevationPrompt)
+	elevateDismiss  func(string)
 	elevateRunner   elevationRunner
 }
 

@@ -211,6 +211,7 @@ export const events = {
   onConfirmCloseDownloads: (cb: () => void) => eventsOn('reims:confirm-close-downloads', cb),
   // Controlled elevation request from a guest driver plugin (internal/app/elevate_flow.go).
   onElevateRequest: (cb: (req: ElevationPrompt) => void) => eventsOn('reims:elevate-request', cb),
+  onElevateResolved: (cb: (id: string) => void) => eventsOn('reims:elevate-resolved', cb),
   // Renderer health watchdog & crash reporting (internal/app/ui_health.go).
   onUIPing: (cb: () => void) => eventsOn('reims:ui-ping', cb),
   emitUIPong: () => eventsEmit('reims:ui-pong'),

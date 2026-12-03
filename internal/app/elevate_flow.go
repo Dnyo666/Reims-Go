@@ -73,8 +73,10 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 
 	a.mu.Lock()
 	emit := a.elevateEmit
+	dismiss := a.elevateDismiss
 	runner := a.elevateRunner
-	hasWindow := a.ctx != nil
+	winCtx := a.ctx
+	hasWindow := winCtx != nil
 	locale := i18n.EffectiveLocale(i18n.Auto)
 	if a.cfg != nil {
 		locale = i18n.EffectiveLocale(a.cfg.Locale)
@@ -110,31 +112,45 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	prompt.ID = fmt.Sprintf("elevate-%d", a.elevateSeq)
 	a.elevatePending[prompt.ID] = ch
 	a.elevateMu.Unlock()
-	defer func() {
+	dismissed := false
+	clearPrompt := func() {
 		a.elevateMu.Lock()
 		delete(a.elevatePending, prompt.ID)
 		a.elevateMu.Unlock()
-	}()
+		if dismissed {
+			return
+		}
+		dismissed = true
+		if dismiss != nil {
+			dismiss(prompt.ID)
+		} else if emit == nil && winCtx != nil {
+			wailsRuntime.EventsEmit(winCtx, "reims:elevate-resolved", prompt.ID)
+		}
+	}
+	defer clearPrompt()
 
 	if emit != nil {
 		emit(prompt)
 	} else {
 		a.ShowMainWindow()
-		wailsRuntime.EventsEmit(a.ctx, "reims:elevate-request", prompt)
+		wailsRuntime.EventsEmit(winCtx, "reims:elevate-request", prompt)
 	}
 
 	timer := time.NewTimer(elevatePromptTimeout)
 	defer timer.Stop()
 	select {
 	case approved, open := <-ch:
+		clearPrompt()
 		if !open || !approved {
 			broker.Audit(pluginID, "ELEVATE_DENIED", spec.Action)
 			return nil, errors.New("elevation_denied: the user declined the elevation request")
 		}
 	case <-ctx.Done():
+		clearPrompt()
 		broker.Audit(pluginID, "ELEVATE_CANCELED", spec.Action)
 		return nil, fmt.Errorf("elevation_denied: %w", ctx.Err())
 	case <-timer.C:
+		clearPrompt()
 		broker.Audit(pluginID, "ELEVATE_TIMEOUT", spec.Action)
 		return nil, errors.New("elevation_denied: the confirmation timed out")
 	}
