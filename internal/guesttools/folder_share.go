@@ -24,9 +24,8 @@ const BidirectionalClipboardFilesAgentVersion = 16
 const WindowReportAgentVersion = 17
 const PasteReadyAgentVersion = 18
 const FileClipboardReadinessAgentVersion = 19
-const KeymapStatusStabilityAgentVersion = 20
 
-const CurrentAgentVersion = KeymapStatusStabilityAgentVersion
+const CurrentAgentVersion = FileClipboardReadinessAgentVersion
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

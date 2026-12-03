@@ -161,14 +161,13 @@ INJECT_LOCK="$TMP_DIR/injecting"
 DROP_INJECT_LOCK="$TMP_DIR/drop-injecting"
 CLIP_LOCK="$TMP_DIR/clip.lock"
 mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR" "$DROP_MOUNT"
-rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" "$TMP_DIR/clip_file_config" "$TMP_DIR/mount_mode" 2>/dev/null || true
+rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" "$TMP_DIR/clip_file_config" 2>/dev/null || true
 rm -rf "$CLIP_LOCK" "$CLIP_LOCK".reaping.* 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
 DROP_EVENTS_PID=""
 CLIPBOARD_PID=""
-FILE_SYNC_PID=""
 WINDOW_REPORTER_PID=""
 window_report_generation=""
 keymap_active="false"
@@ -200,9 +199,6 @@ cleanup() {
     fi
     if [ -n "$CLIPBOARD_PID" ]; then
         kill "$CLIPBOARD_PID" 2>/dev/null || true
-    fi
-    if [ -n "$FILE_SYNC_PID" ]; then
-        kill "$FILE_SYNC_PID" 2>/dev/null || true
     fi
     stop_window_reporter
     rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
@@ -556,14 +552,10 @@ apply_host_config() {
     fi
     printf '%s %s\n' "$upload_files" "$archive_bytes" > "$TMP_DIR/clip_file_config.tmp" &&
         mv -f "$TMP_DIR/clip_file_config.tmp" "$TMP_DIR/clip_file_config"
-    previous_keymap_active="$keymap_active"
-    sync_keymap_carrier "$cfg_json"
-    if [ "$keymap_active" != "$previous_keymap_active" ]; then
-        report_status
-    fi
     sync_drive_mounts "$cfg_json"
     folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
     sync_folder_mounts "${folders_count:-0}"
+    sync_keymap_carrier "$cfg_json"
     sync_timezone "$cfg_json"
     if printf '%s' "$cfg_json" | grep -q '"prevent_sleep"[[:space:]]*:[[:space:]]*true'; then
         if [ -z "$CAFFEINATE_PID" ] || ! kill -0 "$CAFFEINATE_PID" 2>/dev/null; then
@@ -1417,36 +1409,23 @@ text_input_loop() {
     done
 }
 
-file_sync_loop() {
-    trap 'exit 0' INT TERM
-    while :; do
-        if IFS= read -r file_sync_mode 2>/dev/null < "$TMP_DIR/mount_mode" &&
-            [ "$file_sync_mode" != "webdav" ]; then
-            load_conf
-            sync_files
-        fi
-        sleep 4
-    done
-}
-
 text_input_loop &
 TEXT_INPUT_PID=$!
 drop_events_loop &
 DROP_EVENTS_PID=$!
 clipboard_loop &
 CLIPBOARD_PID=$!
-file_sync_loop &
-FILE_SYNC_PID=$!
 
 while :; do
     if [ $((tick % 5)) -eq 0 ]; then
         load_conf
         apply_host_config
         ensure_webdav_mount
-        printf '%s\n' "$mount_mode" > "$TMP_DIR/mount_mode.tmp" &&
-            mv -f "$TMP_DIR/mount_mode.tmp" "$TMP_DIR/mount_mode"
         ensure_drop_webdav_mount
         report_status
+    fi
+    if [ "$mount_mode" != "webdav" ] && [ $((tick % 2)) -eq 0 ]; then
+        sync_files
     fi
     tick=$((tick + 1))
     sleep 2
