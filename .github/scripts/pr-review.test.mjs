@@ -12,6 +12,7 @@ import {
   diffAnchors,
   effectiveDiffStats,
   extractPreviousReview,
+  githubRequest,
   hasSkipCIToken,
   normalizeLLMBaseURL,
   parseOCRJSON,
@@ -39,6 +40,23 @@ async function tempDirectory(t, label) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return resolve(directory);
 }
+
+test("GitHub uses fresh connections and retries reads without replaying review posts", async () => {
+  const url = "https://api.github.com/repos/test/example/pulls/1";
+  const failure = new TypeError("do not disclose", { cause: { code: "UND_ERR_SOCKET" } });
+  let requests = 0;
+  const fetchRequest = async (_url, options) => {
+    assert.equal(options.headers.Connection, "close");
+    assert.equal(options.redirect, "manual");
+    if (++requests === 1) throw failure;
+    return new Response("{}", { status: 200 });
+  };
+  await githubRequest(url, "key", undefined, fetchRequest);
+  assert.equal(requests, 2);
+  requests = 0;
+  await assert.rejects(githubRequest(url, "key", {}, fetchRequest), /POST .*UND_ERR_SOCKET/);
+  assert.equal(requests, 1);
+});
 
 test("background stays within the OCR Unicode limit and protects reserved delimiters", () => {
   const background = backgroundText({
