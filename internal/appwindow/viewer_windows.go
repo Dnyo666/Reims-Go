@@ -17,8 +17,10 @@ import (
 )
 
 var (
-	viewerUser32 = windows.NewLazySystemDLL("user32.dll")
-	viewerGDI32  = windows.NewLazySystemDLL("gdi32.dll")
+	viewerUser32   = windows.NewLazySystemDLL("user32.dll")
+	viewerGDI32    = windows.NewLazySystemDLL("gdi32.dll")
+	viewerDWM      = windows.NewLazySystemDLL("dwmapi.dll")
+	viewerKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	viewerRegisterClass   = viewerUser32.NewProc("RegisterClassW")
 	viewerCreateWindow    = viewerUser32.NewProc("CreateWindowExW")
@@ -33,17 +35,27 @@ var (
 	viewerLoadCursor      = viewerUser32.NewProc("LoadCursorW")
 	viewerInvalidateRect  = viewerUser32.NewProc("InvalidateRect")
 	viewerGetClientRect   = viewerUser32.NewProc("GetClientRect")
+	viewerGetWindowRect   = viewerUser32.NewProc("GetWindowRect")
+	viewerSetWindowPos    = viewerUser32.NewProc("SetWindowPos")
 	viewerBeginPaint      = viewerUser32.NewProc("BeginPaint")
 	viewerEndPaint        = viewerUser32.NewProc("EndPaint")
 	viewerFillRect        = viewerUser32.NewProc("FillRect")
 	viewerIsIconic        = viewerUser32.NewProc("IsIconic")
+	viewerIsZoomed        = viewerUser32.NewProc("IsZoomed")
+	viewerGetDpiForWindow = viewerUser32.NewProc("GetDpiForWindow")
+	viewerGetKeyState     = viewerUser32.NewProc("GetKeyState")
+	viewerMonitorFromRect = viewerUser32.NewProc("MonitorFromRect")
+	viewerGetMonitorInfo  = viewerUser32.NewProc("GetMonitorInfoW")
 	viewerSetCapture      = viewerUser32.NewProc("SetCapture")
 	viewerGetCapture      = viewerUser32.NewProc("GetCapture")
 	viewerReleaseCapture  = viewerUser32.NewProc("ReleaseCapture")
 	viewerScreenToClient  = viewerUser32.NewProc("ScreenToClient")
+	viewerClientToScreen  = viewerUser32.NewProc("ClientToScreen")
 	viewerGetStockObject  = viewerGDI32.NewProc("GetStockObject")
 	viewerSetStretchMode  = viewerGDI32.NewProc("SetStretchBltMode")
 	viewerStretchDIBits   = viewerGDI32.NewProc("StretchDIBits")
+	viewerSetDwmAttribute = viewerDWM.NewProc("DwmSetWindowAttribute")
+	viewerMoveMemory      = viewerKernel32.NewProc("RtlMoveMemory")
 
 	viewerClassOnce sync.Once
 	viewerClassAtom uintptr
@@ -60,10 +72,16 @@ const (
 	viewerWmPaint          = 0x000f
 	viewerWmClose          = 0x0010
 	viewerWmErase          = 0x0014
+	viewerWmNCCalcSize     = 0x0083
+	viewerWmNCHitTest      = 0x0084
+	viewerWmNCPaint        = 0x0085
+	viewerWmNCActivate     = 0x0086
+	viewerWmNCLeftDown     = 0x00a1
 	viewerWmKeyDown        = 0x0100
 	viewerWmKeyUp          = 0x0101
 	viewerWmSysKeyDown     = 0x0104
 	viewerWmSysKeyUp       = 0x0105
+	viewerWmSysCommand     = 0x0112
 	viewerWmMouseMove      = 0x0200
 	viewerWmLeftDown       = 0x0201
 	viewerWmLeftUp         = 0x0202
@@ -75,6 +93,17 @@ const (
 	viewerWmCaptureChanged = 0x0215
 	viewerWmFrame          = 0x8001
 	viewerWmStop           = 0x8002
+
+	viewerHTClient      = 1
+	viewerHTCaption     = 2
+	viewerHTLeft        = 10
+	viewerHTRight       = 11
+	viewerHTTop         = 12
+	viewerHTTopLeft     = 13
+	viewerHTTopRight    = 14
+	viewerHTBottom      = 15
+	viewerHTBottomLeft  = 16
+	viewerHTBottomRight = 17
 )
 
 type viewerClass struct {
@@ -92,6 +121,12 @@ type viewerClass struct {
 
 type viewerPoint struct{ x, y int32 }
 type viewerRect struct{ left, top, right, bottom int32 }
+
+type viewerMonitorInfo struct {
+	size          uint32
+	monitor, work viewerRect
+	flags         uint32
+}
 
 type viewerMessage struct {
 	hwnd           uintptr
@@ -195,7 +230,7 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 	if first != nil {
 		v.latest.Store(first)
 		size := fitViewerFrame(min(first.width, 920), min(first.height, 680), first.width, first.height)
-		width, height = max(size.Dx()+24, 360), max(size.Dy()+48, 240)
+		width, height = size.Dx(), size.Dy()
 	}
 	hwnd, _, callErr := viewerCreateWindow.Call(
 		0x00040000, class, uintptr(unsafe.Pointer(title)), 0x00cf0000, // WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW
@@ -208,6 +243,7 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 	v.hwnd = hwnd
 	viewerWindows.Store(hwnd, v)
 	defer viewerWindows.Delete(hwnd)
+	configureViewerFrame(hwnd)
 
 	work, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
@@ -240,6 +276,81 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 			return nil
 		}
 		viewerDispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+	}
+}
+
+func configureViewerFrame(hwnd uintptr) {
+	// Retain overlapped-window behavior and calculate the entire window as client area.
+	viewerSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x37) // SWP_FRAMECHANGED | NOACTIVATE | NOZORDER | NOMOVE | NOSIZE
+	color := uint32(0xfffffffe)                        // DWMWA_COLOR_NONE
+	result, _, _ := viewerSetDwmAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&color)), unsafe.Sizeof(color))
+	if int32(result) < 0 {
+		policy := uint32(1) // DWMNCRP_DISABLED on builds without DWMWA_BORDER_COLOR.
+		viewerSetDwmAttribute.Call(hwnd, 2, uintptr(unsafe.Pointer(&policy)), unsafe.Sizeof(policy))
+	}
+	corner := uint32(1) // DWMWCP_DONOTROUND, so the host frame does not clip guest pixels.
+	viewerSetDwmAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), unsafe.Sizeof(corner))
+}
+
+func fitViewerMaximizedClient(hwnd, rect uintptr) {
+	if zoomed, _, _ := viewerIsZoomed.Call(hwnd); zoomed == 0 || rect == 0 {
+		return
+	}
+	// The maximized outer frame extends past the work area. Keep the app's pixels inside it.
+	monitor, _, _ := viewerMonitorFromRect.Call(rect, 2) // MONITOR_DEFAULTTONEAREST
+	info := viewerMonitorInfo{size: uint32(unsafe.Sizeof(viewerMonitorInfo{}))}
+	if ok, _, _ := viewerGetMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
+		viewerMoveMemory.Call(rect, uintptr(unsafe.Pointer(&info.work)), unsafe.Sizeof(info.work))
+	}
+}
+
+func viewerFrameHitTest(hwnd uintptr, point viewerPoint) uintptr {
+	if zoomed, _, _ := viewerIsZoomed.Call(hwnd); zoomed != 0 {
+		return viewerHTClient
+	}
+	var bounds viewerRect
+	if ok, _, _ := viewerGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
+		return viewerHTClient
+	}
+	return viewerResizeHit(bounds, point, viewerScale(hwnd, 5))
+}
+
+func viewerScale(hwnd uintptr, logical int32) int32 {
+	dpi, _, _ := viewerGetDpiForWindow.Call(hwnd)
+	if dpi == 0 {
+		return logical
+	}
+	return max(1, (logical*int32(dpi)+48)/96)
+}
+
+func viewerResizeHit(bounds viewerRect, point viewerPoint, edge int32) uintptr {
+	if point.x < bounds.left || point.x >= bounds.right || point.y < bounds.top || point.y >= bounds.bottom {
+		return viewerHTClient
+	}
+	left, right := point.x < bounds.left+edge, point.x >= bounds.right-edge
+	switch {
+	case point.y < bounds.top+edge:
+		if left {
+			return viewerHTTopLeft
+		}
+		if right {
+			return viewerHTTopRight
+		}
+		return viewerHTTop
+	case point.y >= bounds.bottom-edge:
+		if left {
+			return viewerHTBottomLeft
+		}
+		if right {
+			return viewerHTBottomRight
+		}
+		return viewerHTBottom
+	case left:
+		return viewerHTLeft
+	case right:
+		return viewerHTRight
+	default:
+		return viewerHTClient
 	}
 }
 
@@ -364,6 +475,10 @@ func (v *nativeViewer) paint() {
 }
 
 func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	if message == viewerWmNCCalcSize {
+		fitViewerMaximizedClient(hwnd, lParam)
+		return 0
+	}
 	entry, ok := viewerWindows.Load(hwnd)
 	if !ok {
 		result, _, _ := viewerDefWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
@@ -371,10 +486,24 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 	}
 	v := entry.(*nativeViewer)
 	switch message {
+	case viewerWmNCHitTest:
+		return viewerFrameHitTest(hwnd, viewerMessagePoint(lParam))
+	case viewerWmNCPaint:
+		return 0
+	case viewerWmNCActivate:
+		// Let Windows update activation without repainting the nonclient frame.
+		result, _, _ := viewerDefWindowProc.Call(hwnd, uintptr(message), wParam, ^uintptr(0))
+		return result
 	case viewerWmFrame:
 		v.pending.Store(false)
 		viewerInvalidateRect.Call(hwnd, 0, 0)
 	case viewerWmSize:
+		// Release a guest drag before changing its coordinate map. A system resize owns its own capture.
+		if v.holdingButton() {
+			v.releaseButtons()
+			v.releaseCaptureIfIdle()
+		}
+		v.imageRect = image.Rectangle{}
 		viewerInvalidateRect.Call(hwnd, 0, 0)
 	case viewerWmPaint:
 		v.paint()
@@ -400,7 +529,13 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 	case viewerWmMouseMove:
 		v.pointer(ViewerMouseMove, viewerMessagePoint(lParam), 0, 0, false)
 	case viewerWmLeftDown, viewerWmLeftUp:
-		v.pointer(ViewerMouseButton, viewerMessagePoint(lParam), 0, 0, message == viewerWmLeftDown)
+		point := viewerMessagePoint(lParam)
+		if message == viewerWmLeftDown {
+			if state, _, _ := viewerGetKeyState.Call(0x12); int16(state) < 0 && v.moveWindow(point) { // VK_MENU
+				return 0
+			}
+		}
+		v.pointer(ViewerMouseButton, point, 0, 0, message == viewerWmLeftDown)
 	case viewerWmRightDown, viewerWmRightUp:
 		v.pointer(ViewerMouseButton, viewerMessagePoint(lParam), 1, 0, message == viewerWmRightDown)
 	case viewerWmMiddleDown, viewerWmMiddleUp:
@@ -411,9 +546,16 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 			v.pointer(ViewerMouseWheel, point, 0, int(int16(wParam>>16)), false)
 		}
 	case viewerWmSysKeyDown, viewerWmSysKeyUp, viewerWmKeyDown, viewerWmKeyUp:
-		if message == viewerWmSysKeyDown && wParam == 0x73 && lParam&(1<<29) != 0 { // Alt+F4
-			result, _, _ := viewerDefWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
-			return result
+		if message == viewerWmSysKeyDown && lParam&(1<<29) != 0 {
+			switch wParam {
+			case 0x73: // Alt+F4
+				result, _, _ := viewerDefWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
+				return result
+			case ' ': // Alt+Space opens the native system menu, including Move.
+				v.releaseInputs()
+				result, _, _ := viewerDefWindowProc.Call(hwnd, viewerWmSysCommand, 0xf100, ' ') // SC_KEYMENU
+				return result
+			}
 		}
 		v.key(uint32(wParam), message == viewerWmKeyDown || message == viewerWmSysKeyDown)
 	default:
@@ -421,6 +563,20 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		return result
 	}
 	return 0
+}
+
+func (v *nativeViewer) moveWindow(point viewerPoint) bool {
+	if !image.Pt(int(point.x), int(point.y)).In(v.imageRect) ||
+		int(point.y)-v.imageRect.Min.Y >= int(viewerScale(v.hwnd, 36)) {
+		return false
+	}
+	if ok, _, _ := viewerClientToScreen.Call(v.hwnd, uintptr(unsafe.Pointer(&point))); ok == 0 {
+		return false
+	}
+	v.releaseInputs()
+	packed := uintptr(uint16(point.x)) | uintptr(uint16(point.y))<<16
+	viewerDefWindowProc.Call(v.hwnd, viewerWmNCLeftDown, viewerHTCaption, packed)
+	return true
 }
 
 func viewerMessagePoint(lParam uintptr) viewerPoint {
@@ -450,7 +606,7 @@ func (v *nativeViewer) pointer(kind ViewerEventKind, pt viewerPoint, button, del
 	}
 	x, y := int(pt.x), int(pt.y)
 	inside := image.Pt(x, y).In(area)
-	anyButton := v.buttons[0] || v.buttons[1] || v.buttons[2]
+	anyButton := v.holdingButton()
 	if !inside && !(kind == ViewerMouseMove && anyButton) &&
 		!(kind == ViewerMouseButton && !down && v.buttons[button]) {
 		return
@@ -501,11 +657,15 @@ func (v *nativeViewer) releaseButtons() {
 }
 
 func (v *nativeViewer) releaseCaptureIfIdle() {
-	if !v.buttons[0] && !v.buttons[1] && !v.buttons[2] {
+	if !v.holdingButton() {
 		if hwnd, _, _ := viewerGetCapture.Call(); hwnd == v.hwnd {
 			viewerReleaseCapture.Call()
 		}
 	}
+}
+
+func (v *nativeViewer) holdingButton() bool {
+	return v.buttons[0] || v.buttons[1] || v.buttons[2]
 }
 
 func (v *nativeViewer) releaseInputs() {
