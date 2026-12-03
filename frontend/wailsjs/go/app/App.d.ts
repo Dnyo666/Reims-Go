@@ -118,6 +118,8 @@ export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 
 export function GetDefenderExclusionCommand():Promise<string>;
 
+export function GetFullscreenHotkey():Promise<app.FullscreenHotkeyStatus>;
+
 export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSStatus>;
 
 export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
@@ -235,6 +237,8 @@ export function OpenVSCodeSSH(arg1:string,arg2:string):Promise<void>;
 
 export function OpenVSCodeSSHWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function OpenWindowsCoreIsolation():Promise<void>;
+
 export function OpenWindowsSecurityExclusions():Promise<void>;
 
 export function OptimizeVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
@@ -301,11 +305,17 @@ export function SetAutoPinPCores(arg1:boolean):Promise<void>;
 
 export function SetDataRoot(arg1:string):Promise<void>;
 
+export function SetEnableHypervisorSwitch(arg1:boolean):Promise<void>;
+
+export function SetFullscreenHotkey(arg1:app.FullscreenHotkeyConfig):Promise<app.FullscreenHotkeyStatus>;
+
 export function SetGuestPreventSleep(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetGuestToolsHostDNS(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetHostDNSConfig(arg1:guesttools.HostDNSConfig):Promise<void>;
+
+export function SetHypervisorBoot(arg1:boolean):Promise<boolean>;
 
 export function SetLocale(arg1:string):Promise<void>;
 

@@ -158,6 +158,8 @@ interface Props {
   onDeliverFile: () => void
   onToast: (title: string) => void
   onError: (title: string, e: unknown) => void
+  /** Active global fullscreen toggle shortcut when enabled, else undefined. */
+  fullscreenHotkey?: string
   dropping?: boolean
   pluginUI?: PluginUIContributions | null
 }
@@ -212,7 +214,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -694,9 +696,9 @@ export const VMPage: React.FC<Props> = ({
             <>
               {features.fullscreen && detail?.graphics !== 'vmware-svga' && (
                 <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('fullscreen')}>
-                  {stats?.window_fullscreen
-                    ? <><Minimize2 size={14} /> {tr('exitFullscreen')}</>
-                    : <><Maximize2 size={14} /> {tr('enterFullscreen')}</>}
+                  {stats?.window_fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  <span className="menu-label">{tr(stats?.window_fullscreen ? 'exitFullscreen' : 'enterFullscreen')}</span>
+                  {fullscreenHotkey && <kbd className="menu-shortcut">{fullscreenHotkey}</kbd>}
                 </Menu.Item>
               )}
               <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('restart')}>

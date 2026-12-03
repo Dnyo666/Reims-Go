@@ -35,7 +35,8 @@ export type Optimization = Model<host.Optimization> & {
 }
 
 export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu'> & {
-  whpx: 'ready' | 'no_hypervisor' | 'missing' | 'unsupported'
+  whpx: 'ready' | 'hypervisor_off' | 'no_hypervisor' | 'missing' | 'unsupported'
+  pending_hypervisor_boot?: 'auto' | 'off' | ''
   gpus: GPUInfo[]
   recommended_gpu?: GPUInfo
 }
@@ -186,6 +187,7 @@ export type ResolvedLocalePack = Model<plugin.ResolvedLocalePack> & {
 export type MenuContribution = plugin.MenuContribution
 export type VMCardContribution = plugin.VMCardContribution
 export type PanelContribution = plugin.PanelContribution
+export type ViewContribution = plugin.ViewContribution
 export type ImageSourceContribution = plugin.ImageSourceContribution
 export type StatusItemContribution = plugin.StatusItemContribution
 export type PluginUIContributions = app.PluginUIContributions

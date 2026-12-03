@@ -214,6 +214,10 @@ export function GetDefenderExclusionCommand() {
   return window['go']['app']['App']['GetDefenderExclusionCommand']();
 }
 
+export function GetFullscreenHotkey() {
+  return window['go']['app']['App']['GetFullscreenHotkey']();
+}
+
 export function GetGuestToolsHostDNS(arg1) {
   return window['go']['app']['App']['GetGuestToolsHostDNS'](arg1);
 }
@@ -454,6 +458,10 @@ export function OpenVSCodeSSHWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['OpenVSCodeSSHWithDriver'](arg1, arg2, arg3);
 }
 
+export function OpenWindowsCoreIsolation() {
+  return window['go']['app']['App']['OpenWindowsCoreIsolation']();
+}
+
 export function OpenWindowsSecurityExclusions() {
   return window['go']['app']['App']['OpenWindowsSecurityExclusions']();
 }
@@ -586,6 +594,14 @@ export function SetDataRoot(arg1) {
   return window['go']['app']['App']['SetDataRoot'](arg1);
 }
 
+export function SetEnableHypervisorSwitch(arg1) {
+  return window['go']['app']['App']['SetEnableHypervisorSwitch'](arg1);
+}
+
+export function SetFullscreenHotkey(arg1) {
+  return window['go']['app']['App']['SetFullscreenHotkey'](arg1);
+}
+
 export function SetGuestPreventSleep(arg1, arg2) {
   return window['go']['app']['App']['SetGuestPreventSleep'](arg1, arg2);
 }
@@ -596,6 +612,10 @@ export function SetGuestToolsHostDNS(arg1, arg2) {
 
 export function SetHostDNSConfig(arg1) {
   return window['go']['app']['App']['SetHostDNSConfig'](arg1);
+}
+
+export function SetHypervisorBoot(arg1) {
+  return window['go']['app']['App']['SetHypervisorBoot'](arg1);
 }
 
 export function SetLocale(arg1) {

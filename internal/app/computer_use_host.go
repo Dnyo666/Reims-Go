@@ -24,6 +24,12 @@ const computerUseMaxTextRunes = 4000
 const computerUseSecretPluginID = "reims.agent"
 
 const computerUseOwnershipFile = ".reims-go-computer-use"
+const computerUseCloneRequestPrefix = "__agent-"
+const computerUseCloneNamePrefix = "reims-agent-"
+
+func isComputerUseCloneName(name string) bool {
+	return strings.HasPrefix(name, computerUseCloneNamePrefix) || strings.HasPrefix(name, computerUseCloneRequestPrefix)
+}
 
 type computerUseOwnership struct {
 	Version  int    `json:"version"`
@@ -40,6 +46,8 @@ func (a *App) computerUseHostHandlers(mgr *plugin.Manager, pluginID string) map[
 		"host/vm.get":              a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:read", "host/vm.get", a.handleComputerUseVMGet),
 		"host/vm.start":            a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.start", a.handleComputerUseVMStart),
 		"host/vm.shutdown":         a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.shutdown", a.handleComputerUseVMShutdown),
+		"host/vm.suspend":          a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.suspend", a.handleComputerUseVMStateChange(a.SuspendVMWithDriver)),
+		"host/vm.resume":           a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.resume", a.handleComputerUseVMStateChange(a.ResumeVMWithDriver)),
 		"host/vm.clone":            a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.clone", a.handleComputerUseVMClone),
 		"host/vm.delete":           a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.delete", a.handleComputerUseVMDelete),
 		"host/vm.snapshot.list":    a.authorizedComputerUseVMHandler(mgr, pluginID, "vm:control", "host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
@@ -215,6 +223,25 @@ func (a *App) handleComputerUseVMShutdown(_ context.Context, raw json.RawMessage
 	return map[string]any{"ok": true}, nil
 }
 
+func (a *App) handleComputerUseVMStateChange(change func(driverID, name string) error) computerUseVMHandler {
+	return func(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+		var req struct {
+			VM string `json:"vm"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+		if err != nil {
+			return nil, err
+		}
+		if err := change(vm.DriverID, vm.Name); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+	}
+}
+
 func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
 		VM        string `json:"vm"`
@@ -227,9 +254,12 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 	if cloneName == "" {
 		return nil, errors.New("clone_name is required")
 	}
-	if !strings.HasPrefix(cloneName, "__agent-") {
-		return nil, errors.New("temporary MCP clones must use the __agent- prefix")
+	suffix, ok := strings.CutPrefix(cloneName, computerUseCloneRequestPrefix)
+	if !ok || suffix == "" {
+		return nil, errors.New("temporary MCP clone identifiers must begin with __agent- and include a suffix")
 	}
+	// Preserve the wire prefix used by released sidecars and register a valid VM name.
+	cloneName = computerUseCloneNamePrefix + suffix
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
@@ -521,7 +551,7 @@ func removeComputerUseOwnership(vmDir string) {
 }
 
 func readComputerUseOwnership(vm driver.VMInfo) (computerUseOwnership, bool) {
-	if vm.Directory == "" || !strings.HasPrefix(vm.Name, "__agent-") {
+	if vm.Directory == "" || !isComputerUseCloneName(vm.Name) {
 		return computerUseOwnership{}, false
 	}
 	raw, err := os.ReadFile(filepath.Join(vm.Directory, computerUseOwnershipFile))
@@ -594,7 +624,7 @@ func persistComputerUseOwnership(vm driver.VMInfo, pluginID, vmKey string) error
 func (a *App) syncComputerUseOwnership(vms []driver.VMListItem) {
 	for _, item := range vms {
 		vm := driver.VMInfo{Name: item.Name, DriverID: item.DriverID, Directory: item.Dir}
-		if vm.Directory == "" || !strings.HasPrefix(vm.Name, "__agent-") {
+		if vm.Directory == "" || !isComputerUseCloneName(vm.Name) {
 			continue
 		}
 		marker, ok := readComputerUseOwnership(vm)
@@ -639,11 +669,15 @@ func computerUseVMPhase(vm driver.VMInfo) string {
 	return "normal"
 }
 
+// computerUseAccessSetting records the user's per-VM consent. Only the host
+// settings UI may write it; the plugin bridge rejects it.
+const computerUseAccessSetting = "allow_ai_access"
+
 func computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
 	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
 		return false
 	}
-	return mgr.SavedBoolSetting(pluginID, vmKey, "allow_ai_access")
+	return mgr.SavedBoolSetting(pluginID, vmKey, computerUseAccessSetting)
 }
 
 // resolveComputerUseVMInfo accepts the bare VM name used by the UI and the

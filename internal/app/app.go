@@ -132,6 +132,7 @@ type App struct {
 	trayIcon       []byte                   // embedded PNG passed in from package main
 	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
 	pluginMgr      *plugin.Manager
+	pluginFiles    map[string]pluginFileGrant
 	pluginMarket   *plugin.MarketClient
 	controlServer  *control.Server
 	driverRouter   *driver.Router
@@ -152,6 +153,9 @@ type App struct {
 	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
+	fullscreenHotkey    host.FullscreenHotkeyService
+	fullscreenSyncMu    sync.Mutex
+	fullscreenTargets   fullscreenHotkeyTargetCache
 
 	// Plugin elevation requests (elevate_flow.go).
 	elevatePromptMu sync.Mutex
@@ -198,6 +202,7 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		pollWake:       make(chan struct{}, 1),
 		diskPaths:      make(map[string]cachedDiskPath),
 		procSamples:    make(map[string]host.ProcessSample),
+		pluginFiles:    make(map[string]pluginFileGrant),
 		uiHealth:       uiHealthState{windowHidden: launch.Background},
 		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
@@ -226,6 +231,7 @@ func (a *App) startup(ctx context.Context) {
 		a.openDataRoot()
 	}
 	a.initPlugins()
+	a.syncFullscreenHotkeyTargets()
 	// Without a plugin manager, run the IME bridge and Guest Tools directly.
 	// With one, their plugins own them, and a plugin switched off stays off.
 	a.mu.Lock()
@@ -297,6 +303,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.inputShuttingDown = true
 	fallback := a.fallbackInputSvc
 	a.mu.Unlock()
+	a.fullscreenHotkey.Close()
 	if fallback != nil {
 		fallback.Close()
 	}
@@ -531,18 +538,22 @@ func (a *App) pollVMs(ctx context.Context) {
 				a.stopPacketBridge(name)
 			}
 			a.forgetComputerUseOwnedVM(key)
-			a.discardMaterializedSecretsForVM(key)
+			ref, parsed := driver.ParseVMRef(key)
+			// A disabled driver's VMs may leave the list without being deleted.
+			if parsed && a.driverFor(driver.VMInfo{DriverID: ref.DriverID}) != nil {
+				a.discardMaterializedSecretsForVM(key)
+			}
 			a.mu.Lock()
 			delete(a.transitions, key)
 			delete(a.pendingChanges, key)
 			a.mu.Unlock()
-			ref, parsed := driver.ParseVMRef(key)
 			if !parsed || ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 				// These helpers are keyed by bare name and belong to macOS VMs only.
 				stopVMMonitor(name)
 				releaseVMTyping(name)
 				releaseVMThumbnail(name)
 			} else {
+				releaseVMTypingForDriver(ref.DriverID, ref.Name)
 				releaseVMThumbnailForDriver(ref.DriverID, ref.Name)
 			}
 			if parsed {
@@ -557,6 +568,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			ib.SetTargets(imeTargets)
 		}
 		a.syncKeymapRules()
+		a.syncFullscreenHotkeyTargets()
 		if tm != nil {
 			effLoc := i18n.EffectiveLocale(loc)
 			if runningCount >= 1 {
@@ -809,6 +821,9 @@ func (a *App) GetState() AppState {
 	a.mu.Unlock()
 
 	rep := host.Inspect(cfgCopy.DataRoot)
+	if needsSetup || rootStatus.ReadOnly {
+		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
+	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active, _ := rt.ResolveActive(&cfgCopy)
 	// The poller's list (≤ polledMaxAge old, and invalidated by wakePoll after
@@ -1059,7 +1074,9 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
+	a.pluginFiles = make(map[string]pluginFileGrant)
 	a.mu.Unlock()
+	cancelPluginTasks("")
 }
 
 func (a *App) SetDataRoot(dir string) error {
@@ -1072,7 +1089,10 @@ func (a *App) SetDataRoot(dir string) error {
 	curAppUpdateChannel := a.cfg.AppUpdateChannel
 	curMinToTray := a.cfg.MinimizeToTray
 	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
+	curEnableHvSwitch := a.cfg.EnableHypervisorSwitch
 	curHostDNS := a.hostDNSConfigLocked()
+	curFullscreenHotkeyEnabled := a.cfg.FullscreenHotkeyEnabled
+	curFullscreenHotkey := a.cfg.FullscreenHotkey
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			a.mu.Unlock()
@@ -1087,10 +1107,9 @@ func (a *App) SetDataRoot(dir string) error {
 	}
 	a.mu.Unlock()
 
-	for _, t := range tasks.list() {
-		if t.Status == TaskRunning {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
-		}
+	// Plugin tasks do not block the switch; resetDataRootCaches cancels them.
+	if hostTaskRunning() {
+		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
 
 	dir = strings.TrimSpace(dir)
@@ -1118,7 +1137,10 @@ func (a *App) SetDataRoot(dir string) error {
 		nextCfg.AppUpdateChannel = curAppUpdateChannel
 		nextCfg.MinimizeToTray = curMinToTray
 		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
+		nextCfg.EnableHypervisorSwitch = curEnableHvSwitch
 		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
+		nextCfg.FullscreenHotkeyEnabled = curFullscreenHotkeyEnabled
+		nextCfg.FullscreenHotkey = curFullscreenHotkey
 	}
 	if err := nextCfg.EnsureDirs(); err != nil {
 		return err
@@ -1148,8 +1170,12 @@ func (a *App) SetDataRoot(dir string) error {
 
 	// Leaving a read-only folder starts the plugins and polling it held back,
 	// even when the user picked the same folder again after fixing it.
-	if filepath.Clean(prev) != filepath.Clean(dir) || wasReadOnly {
+	rootChanged := filepath.Clean(prev) != filepath.Clean(dir) || wasReadOnly
+	if rootChanged {
 		a.resetDataRootCaches()
+	}
+	a.syncFullscreenHotkeyTargets()
+	if rootChanged {
 		a.reloadPlugins()
 		a.wakePoll()
 		if a.ctx != nil {
@@ -1171,11 +1197,6 @@ func (a *App) PickFile(title, pattern string) (string, error) {
 		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
 	}
 	return wailsRuntime.OpenFileDialog(a.ctx, opts)
-}
-
-func (a *App) EnableWHPX() error {
-	a.emitLog("host", "Requesting Windows UAC to enable HypervisorPlatform...")
-	return host.EnableWHPXElevated()
 }
 
 // OpenProcessorScheduling opens Windows' Performance Options as administrator
