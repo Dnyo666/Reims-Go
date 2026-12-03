@@ -196,7 +196,7 @@ function finding(overrides = {}) {
   };
 }
 
-test("finding filtering sorts severity and renders single-line multi-line and suggestion comments", () => {
+test("finding filtering sorts severity and renders plain single-line and multi-line comments", () => {
   const locations = new Map([["a.go", diffAnchors(patch)]]);
   const result = classifyFindings([
     finding({ severity: "medium", category: "style", content: "Rename this" }),
@@ -212,12 +212,28 @@ test("finding filtering sorts severity and renders single-line multi-line and su
   assert.equal(result.comments[1].start_line, 11);
   assert.equal(result.comments[1].start_side, "RIGHT");
   assert.equal(result.comments[1].line, 12);
-  assert.match(result.comments[1].body, /```suggestion\nkeepOldConfig\(\)\nretry\(\)\n```/);
+  assert.doesNotMatch(result.comments[1].body, /suggestion|keepOldConfig/);
   assert.equal(result.fallback.length, 1);
   assert.equal(result.total, 3);
   assert.match(reviewSummary(chinese, { comments: [], warnings: [] }, { status: "completed", conclusion: "success" }, {
     incomplete: false, mergeable: true, hasFindings: true, fallback: result.fallback,
   }), /无法稳定定位到差异行的有效问题[\s\S]*99.*no diff anchor/);
+});
+
+test("public reviews retain prose around model code blocks and require opt-in for suggestions", () => {
+  const locations = new Map([["a.go", diffAnchors(patch)]]);
+  const input = [finding({
+    content: "When the page closes, the task stays active.\n```ts\ncallMissingMethod()\n```\nCancel the task on close.",
+    suggestion_code: "cancelTask(id)",
+  })];
+  const [comment] = classifyFindings(input, locations).comments;
+  assert.match(comment.body, /task stays active.*Cancel the task on close/);
+  assert.doesNotMatch(comment.body, /callMissingMethod|cancelTask|```/);
+  const [suggestion] = classifyFindings(input, locations, { publishSuggestions: true }).comments;
+  assert.match(suggestion.body, /```suggestion\ncancelTask\(id\)\n```/);
+  const summary = reviewSummary(english, { message: "One issue found.\n~~~js\nignoreThis()\n~~~" }, {}, {});
+  assert.match(summary, /One issue found/);
+  assert.doesNotMatch(summary, /ignoreThis/);
 });
 
 test("finding publication caps inline comments at six and retains overflow in the summary", () => {
@@ -379,7 +395,7 @@ test("fake OCR nonzero exits and invalid JSON fail with sanitized diagnostics", 
 });
 
 test("GitHub 422 retries as a summary-only review without losing inline findings", async () => {
-  const comment = { path: "a.go", line: 12, start_line: 11, side: "RIGHT", body: "**[HIGH]** Keep old config" };
+  const comment = { path: "a.go", line: 12, start_line: 11, side: "RIGHT", body: "**[HIGH]** Keep old config\n\n```suggestion\nkeepConfig()\n```" };
   const review = { event: "COMMENT", body: "summary", comments: [comment] };
   const bodies = [];
   await postReview(async (route, body) => {
@@ -391,6 +407,7 @@ test("GitHub 422 retries as a summary-only review without losing inline findings
   assert.equal(bodies[1].comments, undefined);
   assert.match(bodies[1].body, /GitHub 未能附加行内评论/);
   assert.match(bodies[1].body, /a\.go.*11-12.*Keep old config/);
+  assert.doesNotMatch(bodies[1].body, /keepConfig|```/);
 });
 
 test("GitHub non-422 failures are not swallowed", async () => {
